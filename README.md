@@ -56,40 +56,7 @@ Every finding, from any layer, is stored in one shared record shape:
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    subgraph FE["Front End"]
-        FE1["Login"]
-        FE2["Upload"]
-        FE3["Timeline"]
-        FE4["Flags"]
-        FE5["Search"]
-    end
-
-    API["REST API"]
-
-    subgraph BE["Back End"]
-        BE1["Request management"]
-        BE2["Status"]
-    end
-
-    subgraph JOB["Background Job"]
-        J1["Queue"] --> J2["Ingest"] --> J3["Expert models<br/>(voice, lips, music)"] --> J4["Cross-modal model"] --> J5["Policy profile"]
-    end
-
-    subgraph DATA["Data Layer"]
-        D1["Lakehouse"]
-        D2["Database"]
-        D3["Video store"]
-        D4["Training assets"]
-    end
-
-    FE --> API
-    API --> BE
-    API --> JOB
-    BE --> DATA
-    JOB --> DATA
-```
+![ScribeLake architecture diagram](docs/architecture.png)
 
 ## Research contributions
 
