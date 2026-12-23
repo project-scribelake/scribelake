@@ -1,0 +1,225 @@
+"""Fine-tune our Whisper on speech with background music/noise.
+
+    python -m scribelake_voice.train.finetune --train-root data/librispeech/LibriSpeech/train-clean-100 ...
+
+Principle: teacher forcing. We show the model the audio and the *correct* text
+so far, and ask it to predict the next piece of text at every position; the
+loss is cross-entropy (how surprised the model is by the right answer).
+
+The decoder sequence is  <sot> <notimestamps> " the words" <eot>.  The first
+two tokens are just the fixed start-up prompt: the model never has to guess
+them, so we MASK them out of the loss (label -100). Otherwise the loss would
+reward/penalise something that has nothing to do with listening.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import time
+from dataclasses import asdict
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from scribelake_voice.model.mel import log_mel_spectrogram
+from scribelake_voice.model.tokenizer import get_tokenizer
+from scribelake_voice.model.whisper import Whisper, load_whisper
+from scribelake_voice.train.data import (
+    BatchBuilder, BatchConfig, LibriSpeech, NoiseSources, SoundFolder,
+)
+
+IGNORE = -100
+ROOT = Path(__file__).resolve().parents[3]  # experts/voice
+
+
+def build_labels(tokenizer, texts: List[str], n_ctx: int = 448) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Texts -> (decoder inputs, targets), both [batch, length].
+
+    Sequence = sot_sequence_including_notimestamps + tokens(" " + text) + eot.
+    inputs = sequence[:-1], targets = sequence[1:] (predict the next token).
+    Targets for the prompt part are -100 (ignored by the loss). Sequences are
+    cut to the decoder's context (n_ctx tokens) and padded: inputs with eot,
+    targets with -100.
+    """
+    prompt = list(tokenizer.sot_sequence_including_notimestamps)
+    seqs = []
+    for t in texts:
+        ids = prompt + tokenizer.encode(" " + t.strip()) + [tokenizer.eot]
+        seqs.append(ids[: n_ctx + 1])
+    width = max(len(s) for s in seqs) - 1
+    inputs = torch.full((len(seqs), width), tokenizer.eot, dtype=torch.long)
+    targets = torch.full((len(seqs), width), IGNORE, dtype=torch.long)
+    for b, s in enumerate(seqs):
+        inputs[b, : len(s) - 1] = torch.tensor(s[:-1])
+        targets[b, : len(s) - 1] = torch.tensor(s[1:])
+        targets[b, : len(prompt) - 1] = IGNORE  # mask the prompt: predicting it is not "listening"
+    return inputs, targets
+
+
+def compute_loss(model: Whisper, mel: torch.Tensor, inputs: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+    logits = model(mel, inputs)
+    return F.cross_entropy(logits.float().reshape(-1, logits.shape[-1]), targets.reshape(-1), ignore_index=IGNORE)
+
+
+def batch_to_tensors(batch, tokenizer, model: Whisper, device: str):
+    mel = torch.stack([log_mel_spectrogram(a, n_mels=model.dims.n_mels) for a in batch.audio]).to(device)
+    inputs, targets = build_labels(tokenizer, batch.texts, model.dims.n_text_ctx)
+    return mel, inputs.to(device), targets.to(device)
+
+
+def save_checkpoint(model: Whisper, path: Path, meta: Optional[dict] = None) -> None:
+    """OpenAI-compatible: {"dims": dict, "model_state_dict": ...} (+ ignored extra "meta")."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    state = {k: v.detach().cpu() for k, v in model.state_dict().items()}
+    ckpt = {"dims": asdict(model.dims), "model_state_dict": state}
+    if meta:
+        ckpt["meta"] = meta
+    torch.save(ckpt, path)
+
+
+def lr_at(step: int, max_steps: int, warmup: int, base_lr: float) -> float:
+    """Linear warmup from 0, then linear decay to 0 at max_steps."""
+    if step < warmup:
+        return base_lr * (step + 1) / max(warmup, 1)
+    return base_lr * max(0.0, (max_steps - step) / max(max_steps - warmup, 1))
+
+
+@torch.no_grad()
+def validate(model, tokenizer, builder: BatchBuilder, n_batches: int, device: str, amp_ctx) -> float:
+    model.eval()
+    total, count = 0.0, 0
+    for i in range(n_batches):
+        mel, inp, tgt = batch_to_tensors(builder.build(10_000_000 + i), tokenizer, model, device)
+        with amp_ctx():
+            total += compute_loss(model, mel, inp, tgt).item()
+        count += 1
+    model.train()
+    return total / max(count, 1)
+
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--base", default=str(ROOT / "data/weights/base.en.pt"), help="starting checkpoint")
+    p.add_argument("--train-root", required=True)
+    p.add_argument("--val-root", default=None, help="optional; enables validation loss")
+    p.add_argument("--out", required=True, help="output folder")
+    p.add_argument("--music-dir", default=None)
+    p.add_argument("--noise-dir", default=None)
+    p.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
+    p.add_argument("--amp", default="none", choices=["none", "bf16", "fp16"])
+    p.add_argument("--lr", type=float, default=1e-5)
+    p.add_argument("--warmup-steps", type=int, default=None, help="default: 10%% of max-steps")
+    p.add_argument("--max-steps", type=int, default=1000)
+    p.add_argument("--batch-size", type=int, default=8)
+    p.add_argument("--grad-accum", type=int, default=1)
+    p.add_argument("--freeze-encoder-layers", type=int, default=0)
+    p.add_argument("--length-mode", default="fixed30", choices=["fixed30", "variable"])
+    p.add_argument("--length-range", type=float, nargs=2, default=(2.0, 60.0), metavar=("MIN_S", "MAX_S"))
+    p.add_argument("--noise-prob", type=float, default=0.5)
+    p.add_argument("--music-prob", type=float, default=0.5)
+    p.add_argument("--clean-prob", type=float, default=0.2)
+    p.add_argument("--snr-range", type=float, nargs=2, default=(-5.0, 20.0), metavar=("MIN_DB", "MAX_DB"))
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--eval-every", type=int, default=100)
+    p.add_argument("--val-batches", type=int, default=4)
+    p.add_argument("--log-every", type=int, default=10)
+    return p.parse_args(argv)
+
+
+def main(argv=None) -> dict:
+    a = parse_args(argv)
+    device = ("cuda" if torch.cuda.is_available() else "cpu") if a.device == "auto" else a.device
+    torch.manual_seed(a.seed)
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+
+    model = load_whisper(a.base, device="cpu")
+    model.encoder.variable_length = a.length_mode == "variable"
+    model.encoder.freeze_layers(a.freeze_encoder_layers)
+    model.to(device).train()
+    tok = get_tokenizer()
+
+    def make_builder(root, seed):
+        ds = LibriSpeech(root)
+        src = NoiseSources(
+            dataset=ds,
+            noise_dir=SoundFolder(a.noise_dir) if a.noise_dir else None,
+            music_dir=SoundFolder(a.music_dir) if a.music_dir else None,
+        )
+        cfg = BatchConfig(a.batch_size, a.clean_prob, a.noise_prob, a.music_prob, tuple(a.snr_range),
+                          a.length_mode, tuple(a.length_range))
+        return BatchBuilder(ds, cfg, src, seed)
+
+    train_b = make_builder(a.train_root, a.seed)
+    val_b = make_builder(a.val_root, a.seed + 1) if a.val_root else None
+
+    params = [p for p in model.parameters() if p.requires_grad]
+    opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=0.01)
+    warmup = a.warmup_steps if a.warmup_steps is not None else max(1, a.max_steps // 10)
+
+    use_amp = a.amp != "none" and device == "cuda"  # autocast on CUDA only
+    dtype = torch.bfloat16 if a.amp == "bf16" else torch.float16
+
+    def amp_ctx():
+        return torch.autocast("cuda", dtype=dtype) if use_amp else torch.autocast("cpu", enabled=False)
+
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp and a.amp == "fp16")
+
+    metrics = {"args": vars(a), "device": device, "train": [], "val": []}
+    ckpt_path = out / "model.pt"
+    meta = {"length_mode": a.length_mode, "freeze_encoder_layers": a.freeze_encoder_layers,
+            "max_steps": a.max_steps}
+    t0, run_loss, run_n = time.time(), 0.0, 0
+    first_val = None
+    if val_b is not None:
+        first_val = validate(model, tok, val_b, a.val_batches, device, amp_ctx)
+        metrics["val"].append({"step": 0, "loss": first_val})
+        print(f"step 0  val_loss {first_val:.4f}", flush=True)
+
+    for step in range(a.max_steps):
+        for g in opt.param_groups:
+            g["lr"] = lr_at(step, a.max_steps, warmup, a.lr)
+        for micro in range(a.grad_accum):
+            batch = train_b.build(step * a.grad_accum + micro)
+            mel, inp, tgt = batch_to_tensors(batch, tok, model, device)
+            with amp_ctx():
+                loss = compute_loss(model, mel, inp, tgt)
+            scaler.scale(loss / a.grad_accum).backward()
+            run_loss += loss.item()
+            run_n += 1
+        scaler.unscale_(opt)
+        torch.nn.utils.clip_grad_norm_(params, 1.0)
+        scaler.step(opt)
+        scaler.update()
+        opt.zero_grad(set_to_none=True)
+
+        if (step + 1) % a.log_every == 0 or step + 1 == a.max_steps:
+            avg = run_loss / run_n
+            metrics["train"].append({"step": step + 1, "loss": avg, "lr": opt.param_groups[0]["lr"],
+                                     "seconds": time.time() - t0})
+            print(f"step {step + 1}/{a.max_steps}  loss {avg:.4f}  lr {opt.param_groups[0]['lr']:.2e}  "
+                  f"{time.time() - t0:.0f}s", flush=True)
+            run_loss, run_n = 0.0, 0
+        if val_b is not None and ((step + 1) % a.eval_every == 0 or step + 1 == a.max_steps):
+            v = validate(model, tok, val_b, a.val_batches, device, amp_ctx)
+            metrics["val"].append({"step": step + 1, "loss": v})
+            print(f"step {step + 1}  val_loss {v:.4f}", flush=True)
+            save_checkpoint(model, ckpt_path, meta)
+        (out / "metrics.json").write_text(json.dumps(metrics, indent=2, default=str))
+
+    save_checkpoint(model, ckpt_path, meta)
+    metrics["checkpoint"] = str(ckpt_path)
+    if device == "cuda":
+        metrics["peak_gpu_memory_gb"] = torch.cuda.max_memory_allocated() / 1e9
+    (out / "metrics.json").write_text(json.dumps(metrics, indent=2, default=str))
+    print(f"saved {ckpt_path}")
+    return metrics
+
+
+if __name__ == "__main__":
+    main()

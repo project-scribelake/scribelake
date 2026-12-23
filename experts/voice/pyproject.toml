@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "scribelake-voice"
+version = "0.1.0"
+description = "ScribeLake voice expert: speech to text with word-level timestamps"
+requires-python = ">=3.10"
+dependencies = [
+    "torch",
+    "numpy",
+    "faster-whisper",
+    "jiwer",
+    "soundfile",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+# OpenAI's reference implementation, used only to check our model against.
+reference = ["openai-whisper"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

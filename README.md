@@ -76,6 +76,38 @@ A custom pipeline that builds a unique training dataset with three-evidence labe
 - Background noise
 - Dubbed audio
 
+## Research opportunities (literature check, December 2026)
+
+Result of a web literature check. Paper existence, titles and abstracts of the papers marked "read" were verified on arXiv. Everything else comes from search snippets and is **unverified**. "Not found" means a handful of searches found nothing, which is not proof that nobody has done it. Read the papers before writing any novelty claim.
+
+### What is already published (do not claim as new)
+
+| Idea | Prior work |
+|---|---|
+| Stability-based layer freezing | Egeria (read, https://arxiv.org/abs/2201.06227), AutoFreeze (https://arxiv.org/abs/2102.01386), SmartFRZ (https://arxiv.org/abs/2401.16720), FreezeOut |
+| Caching the outputs of frozen layers | Egeria caches and prefetches them (read). AutoFreeze caches too. |
+| Caching with data augmentation | Addressed for vision in https://arxiv.org/abs/2508.15033 (read). Whether it carries over to audio and transformers is **open**. |
+| Lip or video features added to Whisper | Whisper-Flamingo (https://arxiv.org/abs/2406.10082), AV-HuBERT, Auto-AVSR |
+| Reducing Whisper hallucination on non-speech | Calm-Whisper (https://arxiv.org/abs/2505.12969) |
+
+**ICEFROG** (the framework named in the abstract) is "IceFrog: A Layer-Elastic Scheduling System for Deep Learning Training in GPU Clusters", IEEE TPDS 2025, https://tianweiz07.github.io/Papers/25-tpds.pdf. It is a cluster job scheduler that uses freezing as one tool. It is not a multimodal freezing criterion. Cite it loosely. Its text could not be read, so whether it covers SAM or a tensor pre-loader is unchecked.
+
+### Possible contributions
+
+| # | Contribution | Closest prior work | Novelty risk | Effort |
+|---|---|---|---|---|
+| 1 | **Cross-modal freezing gate**: freeze layer L of modality A only if A is stable and the other modality's loss does not rise. Nothing like it was found. The closest is UDI (https://arxiv.org/abs/2509.02281), which freezes an anchor modality for balance and not for training cost. | Egeria, UDI | Medium for the gate, high for the caching and generic framing | 3 to 4 weeks |
+| 2 | **Layer-sensitivity map of the Whisper encoder**: which layers can be frozen without hurting WER or the fusion result. Also feeds #1. | Pashto fine-tuning study (read, https://arxiv.org/abs/2604.06507) | Low | 1 week |
+| 3 | **Three-evidence benchmark** with per-slice results (music over speech, noise, dubbing). The separate pieces exist (MUSAN, lip-sync datasets), but the combination was not found. | MUSAN, lip-sync deepfake sets | Medium-low | 2 to 4 weeks |
+| 4 | **Lip and audio disagreement** as a per-moment evidence signal for dubbed audio | LipFD, AV-Lip-Sync+ (unverified) | Medium | 2 to 3 weeks |
+| 5 | **Calibrated per-moment confidence** for fused verdicts (the record needs a 0 to 1 score) | C-Whisper (unverified) | Medium | 1 to 2 weeks |
+| 6 | **SAM with freezing** as an ablation: does SAM make stability-based freezing safer? | Unverified | Low as an ablation | 1 to 2 weeks |
+
+### Risks found
+
+- **Freezing may not pay off at base size.** A Pashto fine-tuning study (read) found a frozen encoder (2 of 6 layers) 14.76 WER points worse than full fine-tuning on whisper-base. Pashto is absent from Whisper's pretraining, so this may not carry over to English, but it must be measured early.
+- **Fusion can lose to audio alone.** One benchmark snippet reported audio-visual fusion hurting on GRID. The core must beat each expert alone, so test this early.
+
 ## Roadmap
 
 | Chunk | Scope |

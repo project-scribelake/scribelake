@@ -127,6 +127,80 @@ Hand count, to be checked against the real checkpoint: about 19.8M encoder, abou
 
 Whisper emits timestamps only at segment level. Word times come from selected cross-attention heads: average their attention, then run DTW between the text tokens and the audio frames. These are estimates, so we measure timestamp error separately.
 
+## Decoding: how text comes out
+
+The decoder never writes a sentence in one pass. Each pass answers one question: given the audio and the tokens so far, how likely is each of the 51,864 word pieces to come next? Decoding is the loop around that question (`model/decode.py`):
+
+1. **Listen once.** The encoder runs a single time. Its output does not change while we write, so it is reused at every step.
+2. **Prompt.** The decoder starts from `<|startoftranscript|>` (id 50257), plus `<|notimestamps|>` (id 50362) when we do not want time tokens. The `.en` model needs no language or task token.
+3. **Ask.** One decoder pass gives a score for every piece. Only the last position matters.
+4. **Apply rules.** Forbidden tokens get a score of minus infinity: non-speech symbols, control tokens, and at the first step an immediate end or a lone space.
+5. **Choose.** Greedy decoding takes the highest score. (Beam search keeps several candidates, and sampling adds randomness.)
+6. **Append and repeat** until the model emits `<|endoftext|>` (id 50256) or 224 new tokens are written (half the 448-token context).
+
+Like OpenAI's, our version keeps a key/value cache (`model/kvcache.py`): the keys and values of earlier tokens, and of the audio for cross-attention, are stored instead of recomputed, so each step processes only the newest token. The result is the same as re-running the whole prefix, just faster. `greedy_decode(..., use_cache=False)` turns it off.
+
+The tokenizer (`model/tokenizer.py`) is OpenAI's, reused as is. It is a lookup table of word pieces and not a neural-network layer, so there is nothing about the model to learn by rewriting it.
+
+## References and sources
+
+| What | Where |
+|---|---|
+| Paper | Radford et al., *Robust Speech Recognition via Large-Scale Weak Supervision* (Whisper), 2022. https://arxiv.org/abs/2212.04356 |
+| Reference code (MIT license) | https://github.com/openai/whisper. We compare our model against it and reuse its tokenizer. |
+| Weights | `base.en.pt` (139 MB), downloaded by `whisper.load_model("base.en")` from `https://openaipublic.azureedge.net/main/whisper/models/25a8566e1d0c1e2231d1c762132cd20e0f96a85d16145c3a00adf5d1ac670ead/base.en.pt`. The hex string in the URL is the file's SHA-256, which the loader checks after downloading. |
+| Local copy | `experts/voice/data/weights/base.en.pt`. Git ignores it. |
+
+### Terms
+
+- **`.en`:** the English-only variant. It was trained on English only, with a vocabulary of 51,864 tokens. The multilingual `base` has 51,865 tokens and its prompt carries language and task tokens.
+- **Checkpoint:** the saved file. It holds `dims` (the model sizes) and `model_state_dict`.
+- **`state_dict`:** a Python dictionary from layer name to tensor, for example `decoder.positional_embedding` to a tensor of shape `(448, 512)`. `base.en` has 245 entries.
+- **`strict=True`:** loading fails on any missing, extra or wrongly shaped entry. A successful load therefore proves our layer names and shapes equal OpenAI's.
+- **Parity test:** the same input goes through ours and the reference, and the outputs must agree (weights exactly, outputs to about 1e-4, chosen tokens identical).
+
+## Status
+
+| Part | File | Checked against the reference |
+|---|---|---|
+| Audio loading | `audio.py` | Length and frequency of generated tones |
+| Log-mel frontend | `model/mel.py` | Max difference about 1e-7 |
+| Attention, residual blocks | `model/blocks.py` | Identical output |
+| Encoder | `model/encoder.py` | Max difference about 1e-5 (7.7e-5 on a real mel) |
+| Decoder | `model/decoder.py` | Max difference about 4e-5 |
+| Full model and weights | `model/whisper.py` | All 245 tensors identical, 71,825,408 parameters |
+| Greedy decoding | `model/decode.py` | Same token ids as OpenAI on a speech clip |
+| Key/value cache | `model/kvcache.py` | Same tokens as without the cache and as OpenAI, about 1.8x faster than without it |
+| Word timestamps | `model/timing.py` | Identical to OpenAI's `find_alignment` after the punctuation merge |
+| Variable-length switch | `encoder.variable_length` | Off = identical to OpenAI. On = any length: works on short clips without training, long clips need fine-tuning |
+| Training pipeline | `train/` | Built and smoke-tested only, not trained yet |
+
+## Foundation variants: constraints OpenAI had that we do not
+
+**What OpenAI was optimising.** The Whisper paper (https://arxiv.org/abs/2212.04356) studies how far weakly supervised data at scale can go. It chose "an off-the-shelf architecture to avoid confounding our findings with model improvements", used no data augmentation or regularization and relied on dataset diversity instead, and processes audio in fixed 30 s chunks that cannot be longer. So the architecture is a plain baseline and not an optimum for any particular job. It also has to work on any audio, in any domain, with no other input and no fine-tuning, and it produces only text.
+
+**Our situation is different.** We audit videos against a policy. We know the banned phrases, other experts report on the same video, we generate our own labelled data, and a core model consumes the voice expert's features. So several of OpenAI's constraints do not apply to us, and each one is an opening to change the foundation.
+
+**Rule:** the faithful reimplementation stays untouched as the **baseline**. Issue #2 says the core must beat this expert alone. Every variant is separate and is measured against the baseline on the same data (WER, word-time error, false text on music and silence, speed). A variant that does not win on our application is dropped.
+
+Variants F1 to F4 and F6 need training on our own dataset (chunks C13 to C15). Prior-work notes are from memory and unverified unless a link is given.
+
+| # | OpenAI's constraint (why) | Our situation | Foundation variant | Prior work and risk |
+|---|---|---|---|---|
+| F1 | **Text-only output, and open vocabulary.** It must transcribe anything. | We need detections with times, and features for the core. Text is a means. | **Encoder-side heads** instead of (or next to) the autoregressive decoder: a CTC or word-boundary head gives exact times frame by frame, with no 224-step loop and no made-up sentences. A keyword head spots the policy lexicon. | CTC heads and keyword spotting exist. Using them on a Whisper encoder for policy auditing is the angle. Medium. |
+| F2 | **No word-time labels** exist at 680k hours of web transcripts. Word times are recovered afterwards from attention heads and DTW. | Our dataset pipeline builds the mixes, so it knows the exact word times and the music spans. | **Supervised timing head** trained on those exact labels, replacing the post-hoc DTW estimate. | WhisperX, CrisperWhisper improve times other ways. Training on our own mixing ground truth is the angle. Medium. |
+| F3 | **No labels for music versus speech.** Whisper treats music as noise and sometimes invents text. | We build music-over-speech mixes, so we know exactly when music plays. | **Music-activity auxiliary head** on the same encoder. It reduces false text and gives the core a music-present feature for free. | Calm-Whisper (https://arxiv.org/abs/2505.12969) works inside Whisper only. Medium. |
+| F4 | **Audio is the only input.** Nothing else is known about the video. | The music expert, the policy profile and (in the core) lips all describe the same moment. | **Side-information conditioning:** the music expert's signal and the policy phrases enter the heads or decoder as extra inputs. | Contextual biasing exists. Conditioning on another expert's output is the angle. Medium-high. |
+| F5 | **Features are internal.** Nothing consumes them. | The core consumes the voice features and checks voice against lips. | **Cross-modal projection head,** trained so that voice and lip embeddings of the same moment agree. This gives a dubbing and out-of-sync signal. | SyncNet-style audio-visual sync and AV-HuBERT exist. Putting it on the expert's features is the angle. Medium. |
+| F6 | **Fixed 20 ms frames (50 per second),** independent of any video. | We fuse with video at about 25 frames per second. | **40 ms encoder frames** (a stride-4 stem), one voice frame per video frame and half the frames to attend over. | Standard ASR practice uses 4x subsampling. The value is the 1:1 alignment for fusion. Low alone. |
+| F7 | **Huge compute, every layer trains, no augmentation.** | Small compute, and the dataset is generated once, so it is fixed. | **Freeze-friendly encoder:** adapters on the later layers only, early layers frozen with their outputs cached. A fixed dataset keeps the cache valid. | Adapters and LoRA exist. Egeria already caches frozen layers. The angle is adapters plus caching plus a fixed pipeline. Medium. |
+| F8 | **One model for 99 languages, translation, language ID and voice-activity tasks.** | English and a policy list only. | **Prune to the job:** drop the task tokens and unused vocabulary rows (the token table is 26.6M of 71.8M parameters), and shrink the decoder. | Distil-Whisper shrinks the decoder. High risk of not being new, but it is a practical win. |
+| F9 | **30 s padded window.** Training convenience. | Segments and clips of known length, and long videos. | **Variable-length encoder** that runs on the real length, with a short fine-tune. | whisper.cpp audio context, whisper-acft (https://github.com/futo-org/whisper-acft). Medium-high. |
+
+**Suggested order:** F2 and F3 first. They need only our mixing pipeline and a small head, they fix real problems, and they test whether training on our own labels helps at all. Then F1 and F5, which are the larger foundation changes. F7 supports the main freezing claim. F6, F8 and F9 are smaller efficiency wins.
+
+Not listed: adding lip features into the decoder. Whisper-Flamingo already does that, and fusion belongs to the cross-modal core and not to this expert.
+
 ## Planned layout
 
 Issue #2 names the package folder `src/voice/`. We use `src/scribelake_voice/` instead, so the import name is not a generic word that could clash with other libraries, and every import says which project it belongs to (`from scribelake_voice.model import ...`). The rest of the layout follows the issue. The shared skeleton (#1) needs the same change for `lips`, `music` and `common`.
