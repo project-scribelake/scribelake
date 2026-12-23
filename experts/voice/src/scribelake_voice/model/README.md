@@ -2,7 +2,7 @@
 
 Our own PyTorch implementation of the speech-to-text architecture used by the voice expert. It follows OpenAI Whisper (`base.en`), and we load OpenAI's published weights into it for inference.
 
-Status: design only. No code yet.
+Status: built, and checked against OpenAI's model. Not fine-tuned yet. See [Status](#status).
 
 ## Why we reimplement it
 
@@ -121,7 +121,7 @@ Audio, then a spectrogram picture, then 6 layers of "look around and think" prod
 | Text context | 448 tokens |
 | Vocabulary | 51,864 (English BPE) |
 
-Hand count, to be checked against the real checkpoint: about 19.8M encoder, about 52.0M decoder, about 72M total (OpenAI lists 74M).
+Total: 71,825,408 parameters, counted from the loaded checkpoint (about 19.8M encoder and 52.0M decoder).
 
 ## Word timestamps
 
@@ -201,29 +201,50 @@ Variants F1 to F4 and F6 need training on our own dataset (chunks C13 to C15). P
 
 Not listed: adding lip features into the decoder. Whisper-Flamingo already does that, and fusion belongs to the cross-modal core and not to this expert.
 
-## Planned layout
+## Layout
 
-Issue #2 names the package folder `src/voice/`. We use `src/scribelake_voice/` instead, so the import name is not a generic word that could clash with other libraries, and every import says which project it belongs to (`from scribelake_voice.model import ...`). The rest of the layout follows the issue. The shared skeleton (#1) needs the same change for `lips`, `music` and `common`.
+The package folder is `src/scribelake_voice/` and not a generic `src/voice/`, so the import name cannot clash with other libraries and every import says which project it belongs to (`from scribelake_voice.model import ...`). The shared skeleton (#1) needs the same naming for `lips`, `music` and `common`.
 
 ```
 experts/voice/
-  README.md  pyproject.toml     # WER and timestamp-error results go here
+  README.md                     # overview, usage, numbers measured so far
+  TRAIN_ON_GPU.md               # GPU training steps
+  pyproject.toml
+  scripts/download_librispeech.py
   src/scribelake_voice/
+    audio.py                    # any audio/video file -> 16 kHz mono waveform
+    record.py                   # shared output record (local copy until #1 is merged)
     model/                      # this folder: our Whisper implementation
       README.md                 # this file
-      (frontend, attention, blocks, encoder, decoder, decoding, alignment)
-    (expert.py, search.py, features.py)
-  tests/                        # includes the parity test against the reference model
-  configs/
-  scripts/                      # weight download, parameter count, eval
-  data/                         # not committed, has a download script
+      mel.py                    # waveform -> log-mel spectrogram
+      blocks.py                 # position table, attention, residual block
+      encoder.py                # audio encoder, variable_length switch, freeze_layers
+      decoder.py                # text decoder
+      whisper.py                # full model, loading OpenAI's weights
+      tokenizer.py              # OpenAI's tokenizer (reused)
+      decode.py                 # greedy decoding, transcribe_audio
+      kvcache.py                # key/value cache for faster decoding
+      timing.py                 # word times (cross-attention + DTW)
+    train/
+      data.py                   # LibriSpeech reader, noise/music mixing, batches
+      finetune.py               # training script
+      evaluate.py               # WER table: baseline vs trained checkpoints
+  tests/                        # one file per module, plus parity and variable-length tests
+  data/                         # not committed: weights and datasets
 ```
 
+Not built yet: the `VoiceExpert` class, phrase search, and saving the encoder features for the core.
+
 ## Build order
+
+Done:
 
 1. Read the model dimensions from the checkpoint.
 2. Write the modules using OpenAI's attribute names.
 3. Load the weights with `strict=True`.
 4. Parity test: encoder output and decoder logits match the reference to about 1e-4.
-5. Greedy decoding, then timestamp rules, then DTW word alignment.
-6. Hooks for per-layer activations and freezing.
+5. Greedy decoding with a key/value cache, then DTW word alignment.
+6. Layer outputs (`return_layers`) and encoder freezing (`freeze_layers`).
+7. Variable-length input, and the training and evaluation scripts.
+
+Next: GPU training (#5).
