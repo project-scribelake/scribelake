@@ -1,4 +1,4 @@
-# experts/models
+# Voice expert: Whisper model (`experts/voice/src/voice/model`)
 
 Our own PyTorch implementation of the speech-to-text architecture used by the voice expert. It follows OpenAI Whisper (`base.en`), and we load OpenAI's published weights into it for inference.
 
@@ -129,12 +129,20 @@ Whisper emits timestamps only at segment level. Word times come from selected cr
 
 ## Planned layout
 
+Follows the layout required by issue #2.
+
 ```
-experts/models/
-  README.md
-  whisper/            # our implementation: frontend, attention, blocks, encoder, decoder
-  tests/              # parity test against the reference model
-  scripts/            # weight download and parameter count
+experts/voice/
+  README.md  pyproject.toml     # WER and timestamp-error results go here
+  src/voice/
+    model/                      # this folder: our Whisper implementation
+      README.md                 # this file
+      (frontend, attention, blocks, encoder, decoder, decoding, alignment)
+    (expert.py, search.py, features.py)
+  tests/                        # includes the parity test against the reference model
+  configs/
+  scripts/                      # weight download, parameter count, eval
+  data/                         # not committed, has a download script
 ```
 
 ## Build order
