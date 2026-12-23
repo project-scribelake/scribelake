@@ -1,4 +1,4 @@
-# Voice expert: Whisper model (`experts/voice/src/voice/model`)
+# Voice expert: Whisper model (`experts/voice/src/scribelake_voice/model`)
 
 Our own PyTorch implementation of the speech-to-text architecture used by the voice expert. It follows OpenAI Whisper (`base.en`), and we load OpenAI's published weights into it for inference.
 
@@ -129,12 +129,12 @@ Whisper emits timestamps only at segment level. Word times come from selected cr
 
 ## Planned layout
 
-Follows the layout required by issue #2.
+Issue #2 names the package folder `src/voice/`. We use `src/scribelake_voice/` instead, so the import name is not a generic word that could clash with other libraries, and every import says which project it belongs to (`from scribelake_voice.model import ...`). The rest of the layout follows the issue. The shared skeleton (#1) needs the same change for `lips`, `music` and `common`.
 
 ```
 experts/voice/
   README.md  pyproject.toml     # WER and timestamp-error results go here
-  src/voice/
+  src/scribelake_voice/
     model/                      # this folder: our Whisper implementation
       README.md                 # this file
       (frontend, attention, blocks, encoder, decoder, decoding, alignment)
