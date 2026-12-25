@@ -29,7 +29,9 @@ python -c "import whisper; whisper.load_model('base.en', device='cpu', download_
 python -m pytest -q
 ```
 
-83 tests pass at the moment. Tests that need the weights or the sample clip are skipped if those files are missing.
+159 tests pass at the moment. Tests that need the weights, the sample clip or an NVIDIA GPU are skipped if those are missing.
+
+One parity test compares with OpenAI's model to 1e-4 and depends on rounding. On an i7-13700H it misses that limit by a little when PyTorch uses all CPU threads, so set `OMP_NUM_THREADS=4` first (PowerShell: `$env:OMP_NUM_THREADS = 4`).
 
 ## Use it
 
@@ -70,6 +72,7 @@ src/scribelake_voice/
     mel.py          waveform -> log-mel spectrogram
     blocks.py       attention, residual blocks, position table
     encoder.py      audio encoder (with variable_length switch, layer outputs, freeze_layers)
+    rotary.py       rotary positions for the encoder (off by default)
     decoder.py      text decoder
     whisper.py      full model, our optional layers (ArchOptions), loading of weights
     tokenizer.py    OpenAI's tokenizer (reused)
@@ -93,7 +96,8 @@ TRAIN_ON_GPU.md                   step-by-step sheet for the GPU training runs
 | Key/value cache | Done. Same tokens as without it, about 1.8x faster decoding |
 | Word timestamps | Done. Identical to OpenAI's on our sample clip |
 | Variable-length input (`encoder.variable_length`) | Done. Off = identical to OpenAI, on = any length |
-| Fine-tuning pipeline (music/noise, variable length) | Built and smoke-tested on CPU. **Not trained yet** |
+| Fine-tuning pipeline (music/noise, variable length, resume) | Built and tested on a 6 GB laptop GPU. First runs in progress (#5), **no results yet** |
+| Rotary positions (`--positions rope`) | Built and tested. **Not trained yet** |
 
 ## Numbers measured so far
 

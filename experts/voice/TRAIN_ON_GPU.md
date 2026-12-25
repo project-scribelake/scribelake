@@ -46,7 +46,15 @@ python scripts/download_librispeech.py dev-clean test-clean train-clean-100
 ```
 (`train-clean-360` is bigger (~23 GB) and optional.) Data lands in `data/librispeech/LibriSpeech/<subset>`.
 
-**Music (recommended).** Put music files (`.wav .flac .ogg .mp3`, any length) in a folder, e.g. `data/music/`. Use music that is legal to use for this (e.g. the free FMA or MUSAN music sets). If you have none, leave out `--music-dir`: a crude built-in synthetic "music" is used instead, which is much weaker. Optionally the same for non-music noise: `--noise-dir data/noise` (otherwise built-in white/pink/brown/babble noise is used).
+**Music and noise (recommended).** Use sounds you are allowed to use, for example [MUSAN](https://openslr.org/17) (10.3 GiB, CC BY 4.0). Split them by artist into separate folders, so no song or artist is in two of them:
+
+| Folder | Used for |
+|---|---|
+| `data/music-train`, `data/noise-train` | mixing into the training speech |
+| `data/music-val`, `data/noise-val` | the validation loss, and choosing settings |
+| `data/music-test`, `data/noise-test` | the final scores only |
+
+Without them, crude built-in sounds are used, which is much weaker. Then leave out the sound options below, in every run.
 
 ## 2. Quick check (2 minutes)
 
@@ -56,71 +64,58 @@ python -m pytest tests/test_train.py -q
 
 ## 3. The three training runs
 
-Common settings: 1000 steps is a first try; raise `--max-steps` if time allows. If you run out of GPU memory, halve `--batch-size` and double `--grad-accum`. Always add `--music-dir data/music` if you have music.
+PowerShell, from `experts/voice`:
 
-```bash
-TR=data/librispeech/LibriSpeech/train-clean-100
-VA=data/librispeech/LibriSpeech/dev-clean
+```powershell
+$LS = "data/librispeech/LibriSpeech"
+$ALL = "--train-root $LS/train-clean-100 --val-root $LS/dev-clean --music-dir data/music-train --noise-dir data/noise-train --val-music-dir data/music-val --val-noise-dir data/noise-val --val-batches 32 --batch-size 1 --grad-accum 16 --amp bf16".Split(" ")
 
-# Run A (CONTROL): noise + music, the normal fixed 30-second windows
-python -m scribelake_voice.train.finetune --train-root $TR --val-root $VA --out runs/A \
-  --length-mode fixed30 --batch-size 16 --max-steps 1000 --amp bf16 --music-dir data/music
+# First a 20-step test with the longest clips. Read peak_gpu_memory_gb in runs/test/metrics.json
+python -m scribelake_voice.train.finetune @ALL --out runs/test --length-mode variable --length-range 50 60 --max-steps 20
 
-# Run B: same, plus VARIABLE-LENGTH inputs (2 to 60 s, no padding)
-python -m scribelake_voice.train.finetune --train-root $TR --val-root $VA --out runs/B \
-  --length-mode variable --length-range 2 60 --batch-size 8 --max-steps 1000 --amp bf16 --music-dir data/music
-
-# Run C: like B, but the first 2 encoder layers are frozen
-python -m scribelake_voice.train.finetune --train-root $TR --val-root $VA --out runs/C \
-  --length-mode variable --length-range 2 60 --freeze-encoder-layers 2 --batch-size 8 --max-steps 1000 --amp bf16 --music-dir data/music
+# Run A (control): noise and music, the normal 30 s windows
+python -m scribelake_voice.train.finetune @ALL --out runs/A --length-mode fixed30 --max-steps 1000
+# Run B: A plus variable length, 2 to 60 s, no padding
+python -m scribelake_voice.train.finetune @ALL --out runs/B --length-mode variable --length-range 2 60 --max-steps 1000
+# Run C: B with the first 2 encoder layers frozen
+python -m scribelake_voice.train.finetune @ALL --out runs/C --length-mode variable --length-range 2 60 --freeze-encoder-layers 2 --max-steps 1000
 ```
-(Use `--amp fp16` if the GPU does not support bf16. Each run prints loss every 10 steps and writes `runs/<X>/model.pt` and `runs/<X>/metrics.json`; it also records `peak_gpu_memory_gb` there.)
 
-**If a run stops** (crash, reboot, Ctrl+C), run exactly the same command again with `--resume` added. It continues from the last save (every `--eval-every` steps, 100 by default) and gives the same result as a run that never stopped. Starting again in the same folder without `--resume` is refused, so a run is never overwritten by accident.
+Linux/Mac: write `ALL="--train-root ..."` and use `$ALL` instead of `@ALL`. Use `--amp fp16` if the GPU does not support bf16.
+
+**Use exactly the same `--batch-size` and `--grad-accum` in every run you compare.** The clips are chosen per batch, so 2 x 8 trains on other clips than 1 x 16, even with the same seed.
+
+Measured on an RTX 4050 Laptop (6 GB) with these settings, in 20-step tests:
+
+| Run | Peak memory | Held on the card | Per step |
+|---|---|---|---|
+| 50 to 60 s clips | 2.14 GB | 2.5 GB | 3.2 s |
+| A | 1.73 GB | 2.2 GB | 2.4 s |
+| B | 2.10 GB | 2.6 GB | 2.6 to 2.7 s |
+| C | 1.89 GB | 2.3 GB | 2.4 s |
+
+The GPU does not repeat a run exactly: two identical B tests differed by about 0.001 in loss. Laptops get hot on long runs: keep it plugged in, switch off sleep and use a hard surface.
+
+**If a run stops** (crash, reboot, Ctrl+C), run exactly the same command again with `--resume` added. It continues from the last save (every `--eval-every` steps, 100 by default) and trains on the same clips as a run that never stopped, so the result is the same up to GPU rounding. Starting again in the same folder without `--resume` is refused, so a run is never overwritten by accident.
 
 **Memory:** read `peak_gpu_memory_gb` (used by the training) and `peak_gpu_reserved_gb` (held on the card) in each `metrics.json`. On Windows, going over the card's memory may not crash: it can spill into normal memory and become very slow instead, so compare the reserved number with your card.
 
 **Keep training, validation and test sounds apart.** Use one folder of songs for `--music-dir`, a second for `--val-music-dir`, and a third only for the final `evaluate` command (`--noise-dir` and `--val-noise-dir` work the same way). If you leave out the `--val-` options, validation reuses the training sounds.
 
-### Windows (PowerShell) and laptop GPUs with about 12 GB
-
-The commands above are for Linux/Mac. On Windows use these instead. They also use smaller batches for a laptop GPU such as an RTX 4080 Laptop (12 GB). `--grad-accum 2` keeps the effective batch the same as above.
-
-**First do a 20-step test run** to check that memory fits. Look at `peak_gpu_memory_gb` in `runs/test/metrics.json`. If it is far below your GPU memory, you can raise `--batch-size`. If it crashes with "out of memory", halve `--batch-size` and double `--grad-accum`.
-
-```powershell
-$TR = "data/librispeech/LibriSpeech/train-clean-100"
-$VA = "data/librispeech/LibriSpeech/dev-clean"
-
-# Test run (a few minutes): checks memory with the biggest inputs (60 s)
-python -m scribelake_voice.train.finetune --train-root $TR --val-root $VA --out runs/test `
-  --length-mode variable --length-range 50 60 --batch-size 4 --grad-accum 2 --max-steps 20 --amp bf16 --music-dir data/music
-
-# Run A (CONTROL)
-python -m scribelake_voice.train.finetune --train-root $TR --val-root $VA --out runs/A `
-  --length-mode fixed30 --batch-size 8 --grad-accum 2 --max-steps 1000 --amp bf16 --music-dir data/music
-
-# Run B (variable length)
-python -m scribelake_voice.train.finetune --train-root $TR --val-root $VA --out runs/B `
-  --length-mode variable --length-range 2 60 --batch-size 4 --grad-accum 2 --max-steps 1000 --amp bf16 --music-dir data/music
-
-# Run C (variable length, first 2 encoder layers frozen)
-python -m scribelake_voice.train.finetune --train-root $TR --val-root $VA --out runs/C `
-  --length-mode variable --length-range 2 60 --freeze-encoder-layers 2 --batch-size 4 --grad-accum 2 --max-steps 1000 --amp bf16 --music-dir data/music
-```
-
-Leave out `--music-dir data/music` if you have no music folder. Laptops get hot on long runs: keep it plugged in and on a hard surface.
-
 ## 4. Compare everything
 
-```bash
-python -m scribelake_voice.train.evaluate \
-  --checkpoint runs/A/model.pt --checkpoint runs/B/model.pt --checkpoint runs/C/model.pt \
-  --root data/librispeech/LibriSpeech/test-clean --n 200 --music-dir data/music --out runs/eval.json
+```powershell
+python -m scribelake_voice.train.evaluate --checkpoint runs/A/model.pt --checkpoint runs/B/model.pt --checkpoint runs/C/model.pt --root data/librispeech/LibriSpeech/test-clean --n 200 --length-minutes 30 --music-dir data/music-test --noise-dir data/noise-test --out runs/eval.json
 ```
 
-Windows (PowerShell): the same command on one line, or with a backtick `` ` `` instead of `\` at the line ends.
-The original `base.en` is added automatically as the first column ("baseline"). Columns are labelled by the checkpoint's folder name (A, B, C). Rows: clean, music at 10 dB and 0 dB, noise at 10 dB and 0 dB, "long ~45s" (decoded in one pass), the baseline's "long, 30s window" contrast row, and speed in seconds per minute of audio. Add `--short-mode variable` for a second run where short clips are fed at their real length instead of padded to 30 s (the variable-length runs B/C may like that better).
+To choose settings, use `dev-clean`, `data/music-val` and `data/noise-val` instead. Look at `test-clean` only for the final numbers.
+
+The original `base.en` is added automatically as the first column ("baseline"). Columns are labelled by the checkpoint's folder name. Two things to know when reading the table:
+
+- **Short clips:** compare each model in the way it was trained. `base.en` and A expect clips padded to 30 s; without padding `base.en` often repeats itself.
+- **Long clips:** the row "OpenAI long method" is the fair number to beat. It moves a 30 s window along the audio, as OpenAI's own package does.
+
+Add `--short-mode variable` for a second table where the noisy short clips are also read at their real length. All transcripts are saved next to the scores.
 
 ## 5. Send back
 

@@ -173,7 +173,8 @@ The tokenizer (`model/tokenizer.py`) is OpenAI's, reused as is. It is a lookup t
 | Key/value cache | `model/kvcache.py` | Same tokens as without the cache and as OpenAI, about 1.8x faster than without it |
 | Word timestamps | `model/timing.py` | Identical to OpenAI's `find_alignment` after the punctuation merge |
 | Variable-length switch | `encoder.variable_length` | Off = identical to OpenAI. On = any length: works on short clips without training, long clips need fine-tuning |
-| Training pipeline | `train/` | Built and smoke-tested only, not trained yet |
+| Rotary positions | `model/rotary.py` | Off = identical to OpenAI. On = scores depend only on the distance between frames. Not trained yet |
+| Training pipeline | `train/` | Built and tested, first runs in progress (#5), no results yet |
 
 ## Foundation variants: constraints OpenAI had that we do not
 
