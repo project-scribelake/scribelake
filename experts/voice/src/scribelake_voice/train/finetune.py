@@ -35,6 +35,7 @@ import torch
 import torch.nn.functional as F
 
 from scribelake_voice.model.mel import log_mel_spectrogram
+from scribelake_voice.model.rotary import ramp_mix
 from scribelake_voice.model.tokenizer import get_tokenizer
 from scribelake_voice.model.whisper import Whisper, load_whisper
 from scribelake_voice.train.data import (
@@ -200,6 +201,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--freeze-encoder-layers", type=int, default=0)
     p.add_argument("--length-mode", default="fixed30", choices=["fixed30", "variable"])
     p.add_argument("--length-range", type=float, nargs=2, default=(2.0, 60.0), metavar=("MIN_S", "MAX_S"))
+    p.add_argument("--positions", default="abs", choices=["abs", "rope"],
+                   help="how the encoder knows time: added positions (OpenAI) or rotary ones")
+    p.add_argument("--rope-ramp", type=float, default=0.3,
+                   help="with rope: share of max-steps over which rotary takes over (0 = at once)")
     p.add_argument("--noise-prob", type=float, default=0.5)
     p.add_argument("--music-prob", type=float, default=0.5)
     p.add_argument("--clean-prob", type=float, default=0.2)
@@ -223,6 +228,9 @@ def main(argv=None) -> dict:
     out.mkdir(parents=True, exist_ok=True)
 
     model = load_whisper(a.base, device="cpu")
+    if model.arch.positions == "rope" and a.positions != "rope":
+        raise SystemExit("--base was trained with rotary positions: add --positions rope")
+    base_mix = model.arch.rope_mix  # above 0 only if --base is already (partly) rotary: never go back
     model.encoder.variable_length = a.length_mode == "variable"
     model.encoder.freeze_layers(a.freeze_encoder_layers)
     model.encoder.use_fast_attention()  # same output, far less memory on long clips
@@ -271,6 +279,10 @@ def main(argv=None) -> dict:
         print("nothing to resume yet: starting from step 0", flush=True)
     t0 = time.time() - progress["seconds"]
 
+    def set_positions(step):
+        if a.positions == "rope":
+            model.set_positions("rope", max(base_mix, ramp_mix(step, a.max_steps, a.rope_ramp)))
+
     def write_metrics():
         metrics["seconds"], metrics["data_seconds"] = time.time() - t0, progress["data_seconds"]
         if device == "cuda":  # reserved = what PyTorch really holds on the card, always >= allocated
@@ -279,6 +291,7 @@ def main(argv=None) -> dict:
                 metrics[key] = max(metrics.get(key, 0.0), now / 1e9)
         (out / "metrics.json").write_text(json.dumps(metrics, indent=2, default=str))
 
+    set_positions(progress["step"])
     # The same validation clips every time, so prepare them once.
     val_set = [batch_to_tensors(val_b.build(10_000_000 + i), tok, model) for i in range(a.val_batches)] if val_b else []
     if val_b is not None and progress["step"] == 0:
@@ -291,6 +304,7 @@ def main(argv=None) -> dict:
     for step in range(progress["step"], a.max_steps):
         for g in opt.param_groups:
             g["lr"] = lr_at(step, a.max_steps, warmup, a.lr)
+        set_positions(step)
         for _ in range(a.grad_accum):
             t_data = time.time()
             mel, inp, tgt = (t.to(device) for t in next(batches))
@@ -322,7 +336,7 @@ def main(argv=None) -> dict:
                 v = validate(model, val_set, device, amp_ctx)
                 metrics["val"].append({"step": done, "loss": v})
                 print(f"step {done}  val_loss {v:.4f}", flush=True)
-            save_checkpoint(model, ckpt_path, meta)
+            save_checkpoint(model, ckpt_path, {**meta, "step": done})  # step < max_steps: not finished
             progress["step"], progress["seconds"] = done, time.time() - t0
             write_metrics()
             save_state(state_path, progress, metrics, model, opt, scaler)

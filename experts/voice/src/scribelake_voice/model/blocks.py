@@ -1,11 +1,13 @@
 """Building blocks of the Whisper transformer: position table, attention, residual block."""
 
 import math
-from typing import Optional
+from typing import Optional, Tuple
 
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
+
+from scribelake_voice.model.rotary import rotate
 
 
 def sinusoids(length: int, channels: int, max_timescale: float = 10000) -> Tensor:
@@ -52,6 +54,7 @@ class MultiHeadAttention(nn.Module):
         xa: Optional[Tensor] = None,
         mask: Optional[Tensor] = None,
         kv_cache: Optional[dict] = None,
+        rotary: Optional[Tuple[Tensor, Tensor]] = None,
     ):
         """Return (output, qk); qk is the pre-softmax score [batch, heads, n_q, n_kv].
 
@@ -59,6 +62,9 @@ class MultiHeadAttention(nn.Module):
 
         kv_cache (optional) maps this module's key/value Linear layers to saved
         tensors (filled by hooks elsewhere) so past work is not recomputed.
+
+        rotary (optional) is (cos, sin) from rotary_angles: queries and keys are
+        turned by them, which tells attention the time of each frame.
         """
         q = self.query(x)
 
@@ -71,10 +77,11 @@ class MultiHeadAttention(nn.Module):
             k = kv_cache[self.key]
             v = kv_cache[self.value]
 
-        wv, qk = self._attend(q, k, v, mask)
+        wv, qk = self._attend(q, k, v, mask, rotary)
         return self.out(wv), qk
 
-    def _attend(self, q: Tensor, k: Tensor, v: Tensor, mask: Optional[Tensor]):
+    def _attend(self, q: Tensor, k: Tensor, v: Tensor, mask: Optional[Tensor],
+                rotary: Optional[Tuple[Tensor, Tensor]] = None):
         """Scaled dot-product attention, written out explicitly so qk is available.
 
         With use_sdpa on, PyTorch's fused version of the same formula runs instead.
@@ -84,6 +91,8 @@ class MultiHeadAttention(nn.Module):
         q = q.view(*q.shape[:2], self.n_head, -1).permute(0, 2, 1, 3)
         k = k.view(*k.shape[:2], self.n_head, -1).permute(0, 2, 1, 3)
         v = v.view(*v.shape[:2], self.n_head, -1).permute(0, 2, 1, 3)
+        if rotary is not None:
+            q, k = rotate(q, *rotary), rotate(k, *rotary)
 
         if self.use_sdpa:
             attn_mask = None if mask is None else mask[:n_ctx, :n_ctx]
@@ -133,9 +142,13 @@ class ResidualAttentionBlock(nn.Module):
         xa: Optional[Tensor] = None,
         mask: Optional[Tensor] = None,
         kv_cache: Optional[dict] = None,
+        rotary: Optional[Tuple[Tensor, Tensor]] = None,
     ) -> Tensor:
-        """Apply self-attention, cross-attention (if present), then the MLP."""
-        x = x + self.attn(self.attn_ln(x), mask=mask, kv_cache=kv_cache)[0]
+        """Apply self-attention, cross-attention (if present), then the MLP.
+
+        rotary is for self-attention only.
+        """
+        x = x + self.attn(self.attn_ln(x), mask=mask, kv_cache=kv_cache, rotary=rotary)[0]
         if self.cross_attn is not None:
             x = x + self.cross_attn(self.cross_attn_ln(x), xa, kv_cache=kv_cache)[0]
         x = x + self.mlp(self.mlp_ln(x))

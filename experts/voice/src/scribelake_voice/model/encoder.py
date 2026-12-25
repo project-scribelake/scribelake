@@ -7,6 +7,7 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from scribelake_voice.model.blocks import ResidualAttentionBlock, sinusoids
+from scribelake_voice.model.rotary import rotary_angles
 
 
 class AudioEncoder(nn.Module):
@@ -37,6 +38,13 @@ class AudioEncoder(nn.Module):
         # attribute, not a parameter or buffer, so state_dict keys are unchanged.
         self.variable_length = False
 
+        # ScribeLake change (off by default): "rope" replaces the added positions by
+        # rotary ones (rotary.py). rope_mix is how far that switch has gone: 0 = still
+        # OpenAI's model, 1 = rotary only. Set both with Whisper.set_positions.
+        self.positions = "abs"
+        self.rope_mix = 0.0
+        self.head_dim = n_state // n_head
+
     def forward(
         self, x: Tensor, return_layers: Optional[Sequence[int]] = None
     ) -> Union[Tensor, Tuple[Tensor, Dict[int, Tensor]]]:
@@ -63,13 +71,18 @@ class AudioEncoder(nn.Module):
         else:
             assert x.shape[1:] == self.positional_embedding.shape, "incorrect audio shape"
             positions = self.positional_embedding
+
+        rotary = None
+        if self.positions == "rope":
+            positions = positions * (1 - self.rope_mix)
+            rotary = rotary_angles(torch.arange(x.shape[1], device=x.device), self.head_dim, self.rope_mix)
         # Attention is order-blind, so add each time step's position "address".
         x = x + positions
 
         wanted = set(return_layers) if return_layers is not None else set()
         hidden: Dict[int, Tensor] = {}
         for i, block in enumerate(self.blocks):
-            x = block(x)
+            x = block(x, rotary=rotary)
             if i in wanted:
                 hidden[i] = x
 

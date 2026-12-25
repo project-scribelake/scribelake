@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Optional
 
@@ -39,6 +39,12 @@ class ArchOptions:
 
     ctc_head: bool = False  # 29 character scores per 20 ms frame, for word times
     tag_head: bool = False  # speech / music / noise scores per 20 ms frame
+    positions: str = "abs"  # how the encoder knows time: "abs" (added) or "rope" (rotary)
+    rope_mix: float = 0.0  # with "rope": 0 = still the added positions, 1 = rotary only
+
+    def __post_init__(self):
+        if self.positions not in ("abs", "rope") or not 0 <= self.rope_mix <= 1:
+            raise ValueError(f"unknown positions: {self.positions!r} with rope_mix {self.rope_mix}")
 
     @classmethod
     def from_dict(cls, saved: Optional[dict]) -> "ArchOptions":
@@ -83,6 +89,12 @@ class Whisper(nn.Module):
         for name, n_out in ADDED_LAYERS.items():
             on = getattr(self.arch, name)
             setattr(self, name, nn.Linear(dims.n_audio_state, n_out) if on else None)
+        self.set_positions(self.arch.positions, self.arch.rope_mix)
+
+    def set_positions(self, positions: str, rope_mix: float) -> None:
+        """Switch the audio encoder's positions, and note it in the options that get saved."""
+        self.arch = replace(self.arch, positions=positions, rope_mix=rope_mix)
+        self.encoder.positions, self.encoder.rope_mix = positions, rope_mix
 
     def embed_audio(self, mel: Tensor) -> Tensor:
         """Log-mel [batch, n_mels, 3000] -> encoder features [batch, 1500, d]."""
@@ -113,6 +125,9 @@ def load_whisper(
     dims = ModelDimensions(**{k: v for k, v in checkpoint["dims"].items() if k in known})
     saved = ArchOptions.from_dict((checkpoint.get("meta") or {}).get("arch"))
     arch = saved if arch is None else arch
+    # No tensor shows which positions the weights were trained with, so check it here.
+    if saved.positions == "rope" and (arch.positions, arch.rope_mix) != (saved.positions, saved.rope_mix):
+        raise ValueError(f"checkpoint was trained with positions=rope, rope_mix={saved.rope_mix}: keep both in arch")
     model = Whisper(dims, arch)
 
     state = checkpoint["model_state_dict"]
