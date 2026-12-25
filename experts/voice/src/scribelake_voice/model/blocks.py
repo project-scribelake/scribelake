@@ -41,6 +41,10 @@ class MultiHeadAttention(nn.Module):
         self.key = nn.Linear(n_state, n_state, bias=False)  # bias on keys is redundant under softmax
         self.value = nn.Linear(n_state, n_state)
         self.out = nn.Linear(n_state, n_state)
+        # Off by default. On: use PyTorch's built-in attention, which gives the same
+        # output but never stores the [n_q x n_kv] score table, so training needs far
+        # less memory on long audio. The scores are then not available (qk is None).
+        self.use_sdpa = False
 
     def forward(
         self,
@@ -50,6 +54,8 @@ class MultiHeadAttention(nn.Module):
         kv_cache: Optional[dict] = None,
     ):
         """Return (output, qk); qk is the pre-softmax score [batch, heads, n_q, n_kv].
+
+        With use_sdpa on, qk is None.
 
         kv_cache (optional) maps this module's key/value Linear layers to saved
         tensors (filled by hooks elsewhere) so past work is not recomputed.
@@ -69,12 +75,20 @@ class MultiHeadAttention(nn.Module):
         return self.out(wv), qk
 
     def _attend(self, q: Tensor, k: Tensor, v: Tensor, mask: Optional[Tensor]):
-        """Scaled dot-product attention, written out explicitly so qk is available."""
+        """Scaled dot-product attention, written out explicitly so qk is available.
+
+        With use_sdpa on, PyTorch's fused version of the same formula runs instead.
+        """
         n_ctx = q.shape[1]
         # Split the vector into heads: [batch, heads, time, head_dim].
         q = q.view(*q.shape[:2], self.n_head, -1).permute(0, 2, 1, 3)
         k = k.view(*k.shape[:2], self.n_head, -1).permute(0, 2, 1, 3)
         v = v.view(*v.shape[:2], self.n_head, -1).permute(0, 2, 1, 3)
+
+        if self.use_sdpa:
+            attn_mask = None if mask is None else mask[:n_ctx, :n_ctx]
+            out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
+            return out.permute(0, 2, 1, 3).flatten(start_dim=2), None
 
         # Dividing the dot product by sqrt(head_dim) keeps scores from growing with
         # dimension, which would make softmax saturate and gradients vanish.

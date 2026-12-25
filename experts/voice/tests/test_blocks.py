@@ -111,3 +111,23 @@ def test_causal_mask_blocks_future():
     y1, y2 = m(x, mask=mask)[0], m(x2, mask=mask)[0]
     assert torch.allclose(y1[:, :5], y2[:, :5], atol=1e-6)
     assert not torch.allclose(y1[:, 5:], y2[:, 5:], atol=1e-6)
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_built_in_attention_equals_manual(masked):
+    """Same output and same gradients; only the score table is not available."""
+    torch.manual_seed(0)
+    m = MultiHeadAttention(N_STATE, N_HEAD)
+    x = torch.randn(2, 40, N_STATE)
+    mask = _causal(40) if masked else None
+    results = []
+    for m.use_sdpa in (False, True):
+        m.zero_grad()
+        inp = x.clone().requires_grad_()
+        out, qk = m(inp, mask=mask)
+        out.square().mean().backward()
+        results.append((out.detach(), inp.grad, m.query.weight.grad.clone(), qk))
+    (y0, gx0, gq0, qk0), (y1, gx1, gq1, qk1) = results
+    _record(f"built-in vs manual (mask={masked})", y0, y1)
+    assert torch.allclose(gx0, gx1, atol=1e-7) and torch.allclose(gq0, gq1, atol=1e-6)
+    assert qk0 is not None and qk1 is None

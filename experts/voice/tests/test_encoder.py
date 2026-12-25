@@ -77,3 +77,23 @@ def test_end_to_end_tone(ours, ref):
     d = _diff(ours, ref, mel)
     print(f"max abs diff tone: {d:.3e}")
     assert d < 1e-4
+
+
+@pytest.mark.parametrize("frames", [3000, 6000])
+def test_fast_attention_matches_manual(ours, frames):
+    """The memory-saving path used in training gives the same features, at 30 s and 60 s."""
+    assert not any(b.attn.use_sdpa for b in ours.blocks)  # off by default
+    torch.manual_seed(2)
+    x = torch.randn(1, 80, frames)
+    ours.variable_length = True
+    try:
+        with torch.no_grad():
+            manual = ours(x)
+            ours.use_fast_attention()
+            fast = ours(x)
+    finally:
+        ours.use_fast_attention(False)
+        ours.variable_length = False
+    d = (manual - fast).abs().max().item()
+    print(f"fast vs manual, {frames} frames: {d:.3e}")
+    assert d < 1e-4

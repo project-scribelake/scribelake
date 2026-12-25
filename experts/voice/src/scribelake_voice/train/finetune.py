@@ -141,6 +141,7 @@ def main(argv=None) -> dict:
     model = load_whisper(a.base, device="cpu")
     model.encoder.variable_length = a.length_mode == "variable"
     model.encoder.freeze_layers(a.freeze_encoder_layers)
+    model.encoder.use_fast_attention()  # same output, far less memory on long clips
     model.to(device).train()
     tok = get_tokenizer()
 

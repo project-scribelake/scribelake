@@ -76,6 +76,15 @@ class AudioEncoder(nn.Module):
             return x
         return x, hidden
 
+    def use_fast_attention(self, on: bool = True) -> None:
+        """Switch self-attention to PyTorch's built-in version (same output, less memory).
+
+        Safe here because nothing reads the encoder's raw attention scores. The
+        decoder has no such switch: word timing reads its cross-attention scores.
+        """
+        for block in self.blocks:
+            block.attn.use_sdpa = on
+
     def freeze_layers(self, upto: int) -> None:
         """Stop gradients for conv1, conv2 and blocks[:upto].
 
