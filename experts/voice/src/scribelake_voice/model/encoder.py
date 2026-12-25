@@ -57,7 +57,9 @@ class AudioEncoder(nn.Module):
             if n <= self.positional_embedding.shape[0]:
                 positions = self.positional_embedding[:n]
             else:
-                positions = sinusoids(n, x.shape[2]).to(device=x.device, dtype=x.dtype)
+                # Same number type as the table, not as x: in 16-bit training x is
+                # bfloat16 here, which would round the addresses of long clips only.
+                positions = sinusoids(n, x.shape[2]).to(self.positional_embedding)
         else:
             assert x.shape[1:] == self.positional_embedding.shape, "incorrect audio shape"
             positions = self.positional_embedding

@@ -97,3 +97,15 @@ def test_fast_attention_matches_manual(ours, frames):
     d = (manual - fast).abs().max().item()
     print(f"fast vs manual, {frames} frames: {d:.3e}")
     assert d < 1e-4
+
+
+def test_long_clips_keep_full_precision_positions_in_16_bit_training():
+    """Below and above 30 s the blocks must receive the same number type (float32)."""
+    m = AudioEncoder(80, 100, 32, 2, 1).eval()  # tiny: its table ends at 100 frames
+    m.variable_length = True
+    seen = []
+    m.blocks[0].register_forward_pre_hook(lambda _m, args: seen.append(args[0].dtype))
+    with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16):
+        for frames in (100, 400):
+            m(torch.randn(1, 80, frames))
+    assert seen == [torch.float32, torch.float32]
