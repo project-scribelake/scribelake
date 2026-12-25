@@ -79,10 +79,12 @@ src/scribelake_voice/
     decode.py       greedy decoding loop, transcribe_audio
     kvcache.py      key/value cache for faster decoding
     timing.py       word timestamps (cross-attention + DTW)
+    ctc.py          word times from the CTC head: training loss and aligner (off by default)
   train/
     data.py         LibriSpeech reader, music/noise mixing, variable-length batches
     finetune.py     fine-tuning script
     evaluate.py     WER table: baseline vs fine-tuned checkpoints
+    evaluate_timing.py  word time errors: attention vs CTC head, against LibriSpeech alignments
     speed.py        stops Windows from slowing down long runs
 scripts/download_librispeech.py   downloads LibriSpeech subsets
 TRAIN_ON_GPU.md                   step-by-step sheet for the GPU training runs
@@ -98,6 +100,7 @@ TRAIN_ON_GPU.md                   step-by-step sheet for the GPU training runs
 | Variable-length input (`encoder.variable_length`) | Done. Off = identical to OpenAI, on = any length |
 | Fine-tuning pipeline (music/noise, variable length, resume) | Built and tested on a 6 GB laptop GPU. First runs in progress (#5), **no results yet** |
 | Rotary positions (`--positions rope`) | Built and tested. **Not trained yet** |
+| Word times from a CTC head (`--ctc-weight 0.3`) | Built and tested. **Not trained yet** |
 
 ## Numbers measured so far
 

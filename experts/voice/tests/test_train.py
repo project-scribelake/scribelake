@@ -1,5 +1,6 @@
 """Fast tests for the fine-tuning pipeline. No downloads: fake LibriSpeech is generated."""
 
+import json
 import sys
 from pathlib import Path
 
@@ -10,7 +11,7 @@ import torch
 
 from scribelake_voice.model.mel import log_mel_spectrogram
 from scribelake_voice.model.tokenizer import get_tokenizer
-from scribelake_voice.model.whisper import load_whisper
+from scribelake_voice.model.whisper import ArchOptions, ModelDimensions, Whisper, load_whisper
 from scribelake_voice.train.data import (
     SAMPLE_RATE, BatchBuilder, BatchConfig, LibriSpeech, mix_noise, synthetic_music, synthetic_noise,
 )
@@ -240,3 +241,92 @@ def test_resumed_run_equals_uninterrupted_run(fake_librispeech, tmp_path, monkey
     assert all(torch.equal(a[k], b[k]) for k in a)
     start = load_whisper(WEIGHTS).state_dict()
     assert any(not torch.equal(a[k], start[k]) for k in a)  # and it did train
+
+
+def small_run(base, root, out, *extra, arch=None):
+    """A few training steps with a tiny random model, so no weights are needed."""
+    if not base.exists():
+        torch.manual_seed(0)
+        model = Whisper(ModelDimensions(80, 1500, 32, 2, 1, 51864, 448, 32, 2, 1), arch)
+        torch.nn.init.normal_(model.decoder.positional_embedding, std=0.02)
+        save_checkpoint(model, base)
+    return finetune.main(["--base", str(base), "--train-root", str(root), "--val-root", str(root), "--out", str(out),
+                          "--device", "cpu", "--length-mode", "variable", "--length-range", "2", "4", "--batch-size",
+                          "2", "--grad-accum", "2", "--max-steps", "4", "--eval-every", "2", "--val-batches", "1",
+                          "--log-every", "2", *extra])
+
+
+def test_ctc_head_trains_and_both_losses_are_logged(fake_librispeech, tmp_path):
+    m = small_run(tmp_path / "base.pt", fake_librispeech.root, tmp_path / "E", "--ctc-weight", "0.3")
+    for row in m["train"] + m["val"]:
+        assert row["loss"] == pytest.approx(row["text_loss"] + 0.3 * row["ctc_loss"])
+    assert m["val"][-1]["ctc_loss"] < m["val"][0]["ctc_loss"]
+    assert load_whisper(tmp_path / "E" / "model.pt").arch == ArchOptions(ctc_head=True)
+
+    # Off: no head and no extra numbers. The step 0 loss of the text part is the same.
+    off = small_run(tmp_path / "base.pt", fake_librispeech.root, tmp_path / "B")
+    assert load_whisper(tmp_path / "B" / "model.pt").ctc_head is None
+    assert set(off["val"][0]) == {"step", "loss"} and off["val"][0]["loss"] == m["val"][0]["text_loss"]
+
+
+def test_saved_ctc_head_is_the_trained_one(fake_librispeech, tmp_path):
+    # A base that already has rotary positions: they must survive adding the head.
+    arch = ArchOptions(positions="rope", rope_mix=1.0)
+    small_run(tmp_path / "D.pt", fake_librispeech.root, tmp_path / "G", "--ctc-weight", "0.3", "--positions", "rope",
+              arch=arch)
+    saved = load_whisper(tmp_path / "G" / "model.pt")
+    assert saved.arch == ArchOptions(ctc_head=True, positions="rope", rope_mix=1.0)
+    start = load_whisper(tmp_path / "D.pt")
+    start.add_layer("ctc_head", 0)  # 0 = the default --seed
+    for name, value in saved.ctc_head.state_dict().items():
+        assert not torch.equal(value, start.ctc_head.state_dict()[name]), name
+
+
+def test_ctc_head_from_the_base_checkpoint_goes_on_from_there(fake_librispeech, tmp_path, monkeypatch):
+    small_run(tmp_path / "base.pt", fake_librispeech.root, tmp_path / "E", "--ctc-weight", "0.3")
+    first = small_run(tmp_path / "E" / "model.pt", fake_librispeech.root, tmp_path / "E2", "--ctc-weight", "0.3")
+    before = json.loads((tmp_path / "E" / "metrics.json").read_text())
+    assert first["val"][0] == {**before["val"][-1], "step": 0}  # nothing was reset
+
+
+def test_each_group_has_its_own_learning_rate_and_clipping(fake_librispeech, tmp_path, monkeypatch):
+    clipped, real = [], torch.nn.utils.clip_grad_norm_
+    monkeypatch.setattr(torch.nn.utils, "clip_grad_norm_", lambda p, m: clipped.append(len(p)) or real(p, m))
+    small_run(tmp_path / "base.pt", fake_librispeech.root, tmp_path / "E", "--ctc-weight", "0.3", "--warmup-steps", "0")
+    whisper, head = torch.load(tmp_path / "E" / "state.pt", weights_only=False)["optimizer"]["param_groups"]
+    assert len(head["params"]) == 2 and clipped == [len(whisper["params"]), 2] * 4
+    assert whisper["lr"] == pytest.approx(1e-5 / 4) and head["lr"] == pytest.approx(3e-3 / 4)  # last of 4 steps
+
+
+def test_ctc_run_can_be_resumed(fake_librispeech, tmp_path, monkeypatch):
+    def run(out, *extra):
+        return small_run(tmp_path / "base.pt", fake_librispeech.root, tmp_path / out, "--ctc-weight", "0.3", *extra)
+
+    whole, real, calls = run("whole"), finetune.compute_losses, []
+
+    def stops(*a):
+        calls.append(1)
+        if len(calls) == 8:  # after the save at step 2
+            raise KeyboardInterrupt
+        return real(*a)
+
+    monkeypatch.setattr(finetune, "compute_losses", stops)
+    with pytest.raises(KeyboardInterrupt):
+        run("stopped")
+    monkeypatch.setattr(finetune, "compute_losses", real)
+    resumed = run("stopped", "--resume")
+    assert resumed["val"] == whole["val"]
+    a, b = (load_whisper(tmp_path / d / "model.pt").state_dict() for d in ("whole", "stopped"))
+    assert "ctc_head.weight" in a and all(torch.equal(a[k], b[k]) for k in a)
+
+
+def test_encoder_runs_once_for_both_losses():
+    torch.manual_seed(0)
+    model = Whisper(ModelDimensions(80, 100, 32, 2, 1, 50, 16, 32, 2, 1), ArchOptions(ctc_head=True))
+    torch.nn.init.normal_(model.decoder.positional_embedding)
+    calls = []
+    model.encoder.register_forward_hook(lambda *_: calls.append(1))
+    mel, tokens = torch.randn(1, 80, 200), torch.tensor([[1, 2, 3]])
+    parts = finetune.compute_losses(model, finetune.TrainBatch(mel, tokens, tokens, ["so it is"]), 0.3)
+    assert len(calls) == 1
+    assert torch.equal(parts["text_loss"], compute_loss(model, mel, tokens, tokens))

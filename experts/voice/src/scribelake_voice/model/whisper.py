@@ -96,6 +96,22 @@ class Whisper(nn.Module):
         self.arch = replace(self.arch, positions=positions, rope_mix=rope_mix)
         self.encoder.positions, self.encoder.rope_mix = positions, rope_mix
 
+    def add_layer(self, name: str, seed: int) -> None:
+        """Switch on one more of ADDED_LAYERS, to train it from scratch.
+
+        Its random start depends only on `seed` and the layer itself, not on what else
+        is switched on. So a run with several new layers starts from the same numbers as
+        the runs that add them one at a time, and the runs can be compared.
+        """
+        if getattr(self, name) is not None:
+            raise ValueError(f"the model already has a {name}")
+        device = self.decoder.token_embedding.weight.device
+        with torch.random.fork_rng(devices=[]):  # leaves the training's own random numbers alone
+            torch.default_generator.manual_seed(1000 * (1 + list(ADDED_LAYERS).index(name)) + seed)
+            layer = nn.Linear(self.dims.n_audio_state, ADDED_LAYERS[name])
+        setattr(self, name, layer.to(device))
+        self.arch = replace(self.arch, **{name: True})
+
     def embed_audio(self, mel: Tensor) -> Tensor:
         """Log-mel [batch, n_mels, 3000] -> encoder features [batch, 1500, d]."""
         return self.encoder(mel)

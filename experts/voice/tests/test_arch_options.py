@@ -46,6 +46,24 @@ def test_new_layers_may_be_missing_when_asked_for(tmp_path):
     assert torch.equal(model.encoder.conv1.weight, tiny().encoder.conv1.weight)
 
 
+def test_added_layer_starts_the_same_whatever_else_is_added():
+    both, one = tiny(), tiny()
+    both.add_layer("tag_head", seed=0)
+    both.add_layer("ctc_head", seed=0)
+    torch.rand(7)
+    before = torch.get_rng_state()
+    one.add_layer("ctc_head", seed=0)
+    assert torch.equal(torch.get_rng_state(), before)
+    assert torch.equal(one.ctc_head.weight, both.ctc_head.weight) and torch.equal(one.ctc_head.bias, both.ctc_head.bias)
+    assert one.arch == ArchOptions(ctc_head=True) and both.arch == ArchOptions(ctc_head=True, tag_head=True)
+    assert set(both.state_dict()) == set(tiny().state_dict()) | EXTRA
+    with pytest.raises(ValueError, match="already"):  # never replaces a trained layer
+        one.add_layer("ctc_head", seed=0)
+    other = tiny()
+    other.add_layer("ctc_head", seed=1)
+    assert not torch.equal(other.ctc_head.weight, one.ctc_head.weight)
+
+
 def test_anything_else_missing_is_an_error(tmp_path):
     path = tmp_path / "m.pt"
     save_checkpoint(tiny(ctc_head=True), path)
