@@ -1,0 +1,176 @@
+# Music detector fine-tuning: design (issue #7)
+
+Status: approved by the maintainer on 2026-12-25, with MUSAN as the only music source.
+Full-band music (such as FMA) is a possible next experiment, not part of this one.
+
+Goal: answer "is music playing?" and "is speech playing?" over time, better than
+the original PANNs on music under speech and on very quiet music, with no more
+false alarms on speech-only clips.
+
+## 1. Files and owners
+
+| File (under `experts/music/`) | Owner |
+|---|---|
+| `scripts/download_musan.py`, `scripts/download_librispeech.py` | A |
+| `src/scribelake_music/train/splits.py`, `train/mix.py` | A |
+| `tests/test_splits.py`, `tests/test_mix.py` | A |
+| `src/scribelake_music/train/metrics.py`, `train/evaluate.py` | B |
+| `tests/test_metrics.py`, `tests/test_evaluate.py` | B |
+| `src/scribelake_music/train/detector.py`, `train/finetune.py` | C |
+| `tests/test_detector.py`, `tests/test_finetune.py` | C |
+| `train/__init__.py`, `pyproject.toml` (adds `scipy`), `TRAIN_ON_GPU.md`, this file | Lead |
+| nothing (read-only review) | D |
+
+A and B run in parallel. C starts when their interfaces pass tests. Nothing under
+`model/` changes, so the parity tests keep their meaning.
+
+## 2. Interfaces
+
+```python
+# splits.py
+build_splits(musan: Path, librispeech: Path, seed: int) -> dict   # {"train"|"val"|"test": {"music"|"speech"|"noise": [Source]}}
+save_splits(splits, path); load_splits(path); check_disjoint(splits)  # raises on any overlap
+# Source: path, kind, group (artist / speaker / file), has_vocals (music only), corpus
+
+# mix.py
+CONDITIONS: dict[str, Recipe]
+make_clip(splits, split: str, condition: str, seed: int, index: int) -> Clip   # pure function of its arguments
+class TrainMix(torch.utils.data.Dataset)      # draws the condition by weight, then make_clip
+freeze_set(splits, split, n_per_condition, seed, out: Path)       # float WAVs + set.json with SHA-256 of every file
+load_frozen(out: Path) -> list[FrozenClip]    # refuses to load if any hash differs
+# Clip: audio float32 [320000]; frames bool [1001, 2]; steps float32 [31, 2]; loss_mask float32 [31, 2]; meta dict
+
+# FrozenClip: path, condition, frames bool [1001, 2], music_group (str or None), meta dict, audio() -> float32 [320000]
+# Column order everywhere: 0 = music, 1 = speech. Frame t is centred on t * 10 ms.
+# The four music conditions: "music_louder", "music_equal", "music_much_quieter", "music_quiet_alone".
+# Others: "speech_only", "noise_only"; training only: "music_quieter", "music_normal_alone".
+
+# metrics.py
+f1(tp, fp, fn) -> float                       # 0-100; nan if the condition has no music at all
+counts(scores, labels, threshold) -> (tp, fp, fn, tn)
+choose_threshold(scores_by_condition, labels_by_condition) -> float
+bootstrap_ci(per_clip_counts, groups, seed) -> (low, high)
+
+# detector.py
+class MusicSpeechDetector(Cnn14DecisionLevelMax):  # n_classes=2, column 0 = music, 1 = speech
+    from_panns(path) -> MusicSpeechDetector
+    step_logits(audio) -> Tensor              # [B, 31, 2]
+load_detector(path, device) -> nn.Module      # original PANNs (527 outputs) or our checkpoint; .scores(audio [B, 320000]) -> [B, 1001, 2]
+```
+
+```
+python -m scribelake_music.train.mix      freeze --split val|test --out data/frozen/<split>
+python -m scribelake_music.train.finetune --out runs/<name> --batch-size 16 --grad-accum 1 --amp bf16 [--max-steps N] [--resume]
+python -m scribelake_music.train.evaluate --checkpoint <file> --val data/frozen/val --test data/frozen/test --out runs/<name>.json
+```
+
+## 3. Model
+
+- `Cnn14DecisionLevelMax` with a 2-output head. Head rows are copied from PANNs
+  rows **137 (Music)** and **0 (Speech)**. So before training it must give exactly
+  the original's two scores. This is a test, and it makes "step 0" the baseline.
+- Loss: binary cross-entropy with logits on the 31 steps of 320 ms, per output,
+  averaged over unmasked steps. Step `k` covers 10 ms frames `32k` to `32k + 31`.
+- **The log-mel frontend always runs in float32.** Its floor is 1e-10, which rounds
+  to 0 in fp16, so quiet audio would become `log10(0)` = -inf. That is exactly
+  the case we want to improve.
+- **BatchNorm running statistics are frozen** (all BatchNorm layers stay in eval
+  mode). The scale and shift weights still train. Why: the stored statistics come
+  from about 2 million varied clips, ours would come from 16 synthetic ones, and
+  very quiet clips would pull the per-band input statistics around. It also makes
+  batch 8 with 2-step accumulation equivalent to batch 16, which is not true when
+  BatchNorm uses batch statistics.
+- SpecAugment: frequency stripes as in PANNs. Time stripes are cut from 64 to 16
+  frames, because a 64-frame stripe can blank a whole labelled step.
+
+## 4. Data
+
+| Split | Speech | Music and noise |
+|---|---|---|
+| train | LibriSpeech train-clean-100 + MUSAN speech | 80% of MUSAN |
+| val | LibriSpeech dev-clean | 10% of MUSAN |
+| test | LibriSpeech test-clean | 10% of MUSAN |
+
+- LibriSpeech subsets have different speakers. We check this again by speaker ID.
+- MUSAN music is grouped by **artist**, so one artist is never in two splits.
+  Noise is grouped by file. Splitting happens before any mixing.
+- **Leak to avoid:** part of MUSAN speech and all of LibriSpeech come from LibriVox.
+  MUSAN speech is used for training only. Files whose reader matches a dev-clean or
+  test-clean speaker name, or whose reader is unknown, are dropped.
+- Downloads: MUSAN 11.1 GB, LibriSpeech 7.1 GB (train-clean-100, dev-clean, test-clean).
+
+**Sample rate limit.** Both sets are 16 kHz, so after resampling to 32 kHz there
+is nothing above 8 kHz. PANNs listens up to 14 kHz and real TV audio fills that
+range. We train on band-limited sound, so gains on our mixes may not carry over to
+full-band audio. Only OpenBMAT, or a full-band music source, can show this.
+
+### Clips and labels
+
+10 s, 32 kHz mono. Levels are RMS over the active parts of a source (50 ms windows
+within 40 dB of its loudest window), so pauses do not distort ratios.
+"dB" below is music level minus speech level.
+
+| Condition | Training range | Val and test range | Training share |
+|---|---|---|---:|
+| music louder than speech | +3 to +12 dB | +5 to +10 dB | 15% |
+| equal | -3 to +3 dB | -1 to +1 dB | 15% |
+| quieter (training only) | -10 to -3 dB | - | 10% |
+| much quieter | -25 to -10 dB | -20 to -10 dB | 20% |
+| very quiet music alone | -60 to -40 dBFS | -55 to -40 dBFS | 10% |
+| normal music alone (training only) | -35 to -15 dBFS | - | 5% |
+| speech only | - | - | 15% |
+| noise only | -60 to -20 dBFS | -60 to -20 dBFS | 10% |
+
+- Speech sits at -30 to -18 dBFS. Every clip gets a faint noise floor, at least
+  10 dB below its quietest wanted source, so the model cannot learn that
+  "not digital silence" means music. Training mixes also get MUSAN noise 30% of the time.
+- If a mix would clip, the **whole** mix is turned down, which keeps the ratio.
+- **Music starts or stops mid-clip in every val and test music clip** (playing for
+  30-70% of the time), and in half of the training ones. Without music-free time, a
+  detector that always says "music" would score F1 = 100.
+- Labels come from the clean sources before mixing. Music is on between its start and
+  stop; crops with silent stretches are redrawn. Speech uses an energy check,
+  with pauses under 0.5 s filled in. A step is positive if at least half of it is.
+- Where a song has vocals and nobody is talking, the speech loss is masked,
+  because "is singing speech?" has no clear answer here.
+
+## 5. Metrics
+
+- **Music F1** (0-100) per condition: true and false positives pooled over all 10 ms
+  frames of its clips. Labels are exact to 10 ms, so the 320 ms steps cost both models equally.
+- **False alarms**: % of speech-only frames marked as music. Noise-only is reported too.
+- Raw thresholded scores, no smoothing, the same for both models.
+- **Threshold:** for each model, the value that maximises the average music F1 over the
+  four music conditions on **validation**. Stored in the result file, then applied to test.
+- 95% intervals come from resampling by music file, because MUSAN's 10% test share holds
+  few distinct songs.
+- Extra rows, not in your table: speech F1, and music F1 with the fine-tuned threshold
+  raised until its validation false alarms match the original's. This shows whether a gain
+  is real or only a looser threshold.
+- OpenBMAT: "not available" until access is approved. Testing only.
+
+Frozen sets: 200 clips per condition for test, 100 for val, stored as files with
+hashes. The evaluator refuses changed files.
+
+## 6. Training
+
+- AdamW, learning rate 2e-5 for the pretrained layers and 1e-4 for the 2-output head,
+  5% warm-up, cosine decay, gradient clipping at 1.0, seed 0. These are starting
+  values and may only be changed using validation results.
+- 6,000 steps at batch 16, bf16. Validate every 500 steps.
+- **Best checkpoint:** highest average validation music F1 among checkpoints whose
+  validation speech-only false alarms are no higher than step 0 (the original). If
+  none qualifies, we report that and do not lower the bar.
+- Each run saves arguments, seed, commit, split hash, loss, step time and peak memory.
+  Resume restores model, optimizer, schedule, random state and step.
+
+## 7. Pass conditions
+
+| Agent | Tests |
+|---|---|
+| A | dB ratios within 0.1 dB of the request; label edges within one 10 ms frame; no shared file, artist or speaker; same seed gives identical bytes; changed frozen file is refused |
+| B | F1, false alarms and threshold match hand-worked examples; no-music and all-music cases; full command runs with a stand-in detector |
+| C | step 0 equals PANNs within 1e-6; silent and very quiet input gives finite loss under autocast; BatchNorm statistics unchanged after a step; `load_detector` returns PANNs columns 137 and 0 in the right order; loss falls on one tiny batch; interrupted + resumed run equals an uninterrupted one |
+| D | written findings with file, line and evidence |
+
+All 23 existing tests must still pass. New tests use small generated audio, on CPU, without downloads.
