@@ -16,6 +16,9 @@ The order is the important part:
   3. only then score test with those fixed thresholds.
 So test results cannot influence the thresholds.
 
+OpenBMAT, the real TV audio, has its own command (openbmat.py). It uses the
+thresholds saved here, so it never needs to open the frozen sets again.
+
 Files written: <out>.json (all numbers, plus counts per clip so intervals can be
 computed again) and <out>.scores.npz (the scores themselves, 31 steps per clip).
 """
@@ -46,6 +49,8 @@ TITLES = {
     "music_much_quieter": "Music much quieter than speech",
     "music_quiet_alone": "Very quiet music alone",
 }
+# openbmat.py replaces this line once it has scored the real TV audio.
+OPENBMAT_BLANK = "| OpenBMAT | music F1 | not available | not available | |"
 
 
 # ------------------------------------------------------------------ small tools
@@ -124,22 +129,24 @@ def load_set(folder) -> list:
 
 
 @torch.inference_mode()
-def score_set(detector, clips: list, batch_size: int, device: str) -> ScoredSet:
-    """Run the detector over all clips, in float32 with autocast switched off."""
-    parts = []
-    for i in range(0, len(clips), batch_size):
-        audio = np.stack([c.audio() for c in clips[i:i + batch_size]]).astype(np.float32)
-        if audio.shape[1:] != (N_SAMPLES,):
-            raise ValueError(f"expected clips of {N_SAMPLES} samples, got {audio.shape[1:]}")
-        with torch.autocast(torch.device(device).type, enabled=False):
-            out = detector.scores(torch.from_numpy(audio).to(device))
-        out = out.float().cpu().numpy()
-        if out.shape != (len(audio), N_FRAMES, 2):
-            raise ValueError(f"detector gave {out.shape}, expected {(len(audio), N_FRAMES, 2)}")
-        parts.append(out)
-    scores = np.concatenate(parts)
-    if not np.isfinite(scores).all():
+def run_detector(detector, audio: np.ndarray, device: str) -> np.ndarray:
+    """[n, 320000] audio -> [n, 1001, 2] scores, in float32 with autocast switched off."""
+    if audio.shape[1:] != (N_SAMPLES,):
+        raise ValueError(f"expected clips of {N_SAMPLES} samples, got {audio.shape[1:]}")
+    with torch.autocast(torch.device(device).type, enabled=False):
+        out = detector.scores(torch.from_numpy(audio.astype(np.float32)).to(device))
+    out = out.float().cpu().numpy()
+    if out.shape != (len(audio), N_FRAMES, 2):
+        raise ValueError(f"detector gave {out.shape}, expected {(len(audio), N_FRAMES, 2)}")
+    if not np.isfinite(out).all():
         raise ValueError("the detector gave nan or inf scores")
+    return out
+
+
+def score_set(detector, clips: list, batch_size: int, device: str) -> ScoredSet:
+    """Run the detector over all clips."""
+    scores = np.concatenate([run_detector(detector, np.stack([c.audio() for c in clips[i:i + batch_size]]), device)
+                             for i in range(0, len(clips), batch_size)])
 
     result = ScoredSet({}, {}, {}, {})
     for name in M.ALL_CONDITIONS:
@@ -254,7 +261,7 @@ def format_table(before: dict, after: Optional[dict] = None, changes: Optional[d
 
     lines = ["| Test | Metric | Before | After | Change |", "|---|---|---:|---:|---:|"]
     lines += [line(TITLES[c], "music F1", c) for c in M.MUSIC_CONDITIONS]
-    lines += ["| OpenBMAT | music F1 | not available | not available | |",
+    lines += [OPENBMAT_BLANK,
               line("False alarms, speech only", "% of time", "speech_only"),
               f"| *Extra:* mean of the four music rows | music F1 | {mean(before)} | {mean(after)} | |",
               line("*Extra:* false alarms, noise only", "% of time", "noise_only"),
@@ -408,13 +415,9 @@ def main(argv=None) -> dict:
     p.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"])
     p.add_argument("--seed", type=int, default=0, help="for the intervals only")
     p.add_argument("--overwrite", action="store_true", help="replace an existing --out file")
-    p.add_argument("--openbmat", default=None, help="not usable yet: we have no access to this dataset")
     a = p.parse_args(argv)
     if a.batch_size < 1:
         p.error("--batch-size must be at least 1")
-    if a.openbmat is not None:
-        raise NotImplementedError("OpenBMAT is not implemented until access is approved: "
-                                  "we have not seen its files, so we cannot check a loader")
     return evaluate(a.checkpoint, a.val, a.test, a.out, a.baseline_json, a.batch_size, a.device, a.seed, a.overwrite)
 
 

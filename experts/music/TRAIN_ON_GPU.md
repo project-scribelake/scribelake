@@ -10,7 +10,7 @@ any error with its full message.
 ```powershell
 git pull
 .\.venv\Scripts\python -m pip install -e ".[dev,reference]"
-.\.venv\Scripts\python -m pytest -q      # expected: 282 passed
+.\.venv\Scripts\python -m pytest -q      # expected: 297 passed
 ```
 
 ## 1. Data (once)
@@ -74,7 +74,21 @@ command with `--resume` added. Keep the laptop plugged in and switch off sleep m
 This prints the before and after table. If there is no `best.pt`, no checkpoint kept false
 alarms as low as the original. That is a result too: report it, and do not test other checkpoints.
 
+## 7. Real TV audio: OpenBMAT, once (needs approved access)
+
+Ask for access on [Zenodo](https://zenodo.org/records/3381249). Unpack it so that
+`data\openbmat` holds the folders `annotations` and `audio`. Then, from the same folder as before:
+
+```powershell
+.\.venv\Scripts\python -m scribelake_music.train.openbmat --data data/openbmat --before runs/baseline.json --after runs/ft1_test.json --out runs/ft1_openbmat.json
+```
+
+It scores both models and prints the full table with the OpenBMAT line filled in: about 10 minutes
+on an RTX 4050. It first checks the labels against the numbers in the dataset paper. If it stops
+with an error, report the message and do not work around it: nobody had seen the real files when
+this was written. Never use OpenBMAT for training or for choosing anything, and never share its files.
+
 ## Send back
 
-`runs/baseline.json`, `runs/mem16/metrics.json`, `runs/ft1/metrics.json`, `runs/ft1_test.json`, the
+`runs/baseline.json`, `runs/mem16/metrics.json`, `runs/ft1/metrics.json`, `runs/ft1_test.json`, `runs/ft1_openbmat.json`, the
 printed table and any errors. Share `runs/ft1/best.pt` by Google Drive. Never commit `data/` or `runs/`.

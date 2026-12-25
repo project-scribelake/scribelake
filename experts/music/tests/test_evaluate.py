@@ -280,8 +280,3 @@ def test_shared_music_and_missing_conditions_are_refused(world):
     world.sets["val"][:] = [c for c in world.sets["val"] if c.condition != "noise_only"]
     with pytest.raises(ValueError, match="expected conditions"):
         world.run("good", "a.json")
-
-
-def test_openbmat_is_not_implemented(world):
-    with pytest.raises(NotImplementedError, match="until access is approved"):
-        world.run("good", "a.json", "--openbmat", "some/folder")

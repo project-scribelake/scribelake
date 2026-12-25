@@ -103,7 +103,8 @@ python -m scribelake_music.train.evaluate --checkpoint <file> --val data/frozen/
 **Sample rate limit.** Both sets are 16 kHz, so after resampling to 32 kHz there
 is nothing above 8 kHz. PANNs listens up to 14 kHz and real TV audio fills that
 range. We train on band-limited sound, so gains on our mixes may not carry over to
-full-band audio. Only OpenBMAT, or a full-band music source, can show this.
+full-band audio. OpenBMAT is 22,050 Hz, so it can show this up to about 11 kHz. Above
+that we would need a full-band music source.
 
 ### Clips and labels
 
@@ -152,10 +153,27 @@ within 40 dB of its loudest window), so pauses do not distort ratios.
 - Extra rows, not in your table: speech F1, and music F1 with the fine-tuned threshold
   raised until its validation false alarms match the original's. This shows whether a gain
   is real or only a looser threshold.
-- OpenBMAT: "not available" until access is approved. Testing only.
+- OpenBMAT: "not available" until access is approved. Testing only. Rules below.
 
 Frozen sets: 200 clips per condition for test, 100 for val, stored as files with
 hashes. The evaluator refuses changed files.
+
+### OpenBMAT (rules fixed on 2026-12-25, before anyone here had seen the data)
+
+- 1,647 files of real TV audio, about 60 s each, labelled by three people. It has no speech
+  labels, so it only tests music.
+- **Nothing is chosen on it.** `openbmat.py` takes both checkpoints and thresholds from the saved
+  result files, and does not open the frozen sets again.
+- **Number for the table:** music F1 over all 10 ms frames, where music means that at least two of
+  the three annotators heard it. Intervals resample files.
+- Also reported: false alarms (% of the time without music), F1 where all three agree, and the mean
+  F1 over the three annotators, which is how the dataset paper counts.
+- Files are cut into 10 s windows, the length used for training and for choosing thresholds.
+- Frames without a clear label from all three are left out and counted. Above 1% it stops.
+- **Check on our reading of the labels:** they must give the paper's own numbers to within 0.5
+  points (94.78% full agreement; 48.94, 50.02 and 50.34% without music) before a model runs.
+- The file layout comes from the paper and from two public projects that read the real files. It
+  is not yet confirmed on the files themselves.
 
 ## 6. Training
 
