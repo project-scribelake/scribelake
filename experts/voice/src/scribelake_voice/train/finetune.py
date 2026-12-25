@@ -76,9 +76,8 @@ def save_checkpoint(model: Whisper, path: Path, meta: Optional[dict] = None) -> 
     """OpenAI-compatible: {"dims": dict, "model_state_dict": ...} (+ ignored extra "meta")."""
     path.parent.mkdir(parents=True, exist_ok=True)
     state = {k: v.detach().cpu() for k, v in model.state_dict().items()}
-    ckpt = {"dims": asdict(model.dims), "model_state_dict": state}
-    if meta:
-        ckpt["meta"] = meta
+    ckpt = {"dims": asdict(model.dims), "model_state_dict": state,
+            "meta": {**(meta or {}), "arch": asdict(model.arch)}}
     torch.save(ckpt, path)
 
 

@@ -71,7 +71,7 @@ src/scribelake_voice/
     blocks.py       attention, residual blocks, position table
     encoder.py      audio encoder (with variable_length switch, layer outputs, freeze_layers)
     decoder.py      text decoder
-    whisper.py      full model + loading OpenAI's weights
+    whisper.py      full model, our optional layers (ArchOptions), loading of weights
     tokenizer.py    OpenAI's tokenizer (reused)
     decode.py       greedy decoding loop, transcribe_audio
     kvcache.py      key/value cache for faster decoding

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields
 from pathlib import Path
+from typing import Optional
 
 import torch
 from torch import Tensor, nn
@@ -28,12 +29,42 @@ class ModelDimensions:
     n_text_layer: int
 
 
+@dataclass
+class ArchOptions:
+    """ScribeLake's additions to the model. All off = exactly OpenAI's Whisper.
+
+    Saved in our checkpoints under meta["arch"], so load_whisper can rebuild the
+    same model. An option that adds a layer is named after that layer.
+    """
+
+    ctc_head: bool = False  # 29 character scores per 20 ms frame, for word times
+    tag_head: bool = False  # speech / music / noise scores per 20 ms frame
+
+    @classmethod
+    def from_dict(cls, saved: Optional[dict]) -> "ArchOptions":
+        """Read meta["arch"]. An option this code does not know is an error."""
+        saved = dict(saved or {})
+        unknown = sorted(set(saved) - {f.name for f in fields(cls)})
+        if unknown:
+            raise ValueError(f"checkpoint uses model options this code does not know: {unknown}")
+        return cls(**saved)
+
+    def added_layers(self) -> set:
+        """Names of the extra layers that are switched on."""
+        return {name for name in ADDED_LAYERS if getattr(self, name)}
+
+
+# Extra layer -> number of outputs. Each is one linear layer on the encoder output.
+ADDED_LAYERS = {"ctc_head": 29, "tag_head": 3}
+
+
 class Whisper(nn.Module):
     """Encoder listens to the audio, decoder writes the text."""
 
-    def __init__(self, dims: ModelDimensions):
+    def __init__(self, dims: ModelDimensions, arch: Optional[ArchOptions] = None):
         super().__init__()
         self.dims = dims
+        self.arch = arch or ArchOptions()
         self.encoder = AudioEncoder(
             dims.n_mels,
             dims.n_audio_ctx,
@@ -48,6 +79,10 @@ class Whisper(nn.Module):
             dims.n_text_head,
             dims.n_text_layer,
         )
+        # None when off, so the layer list stays identical to OpenAI's.
+        for name, n_out in ADDED_LAYERS.items():
+            on = getattr(self.arch, name)
+            setattr(self, name, nn.Linear(dims.n_audio_state, n_out) if on else None)
 
     def embed_audio(self, mel: Tensor) -> Tensor:
         """Log-mel [batch, n_mels, 3000] -> encoder features [batch, 1500, d]."""
@@ -61,15 +96,30 @@ class Whisper(nn.Module):
         return self.decoder(tokens, self.encoder(mel))
 
 
-def load_whisper(checkpoint_path: str | Path, device: str = "cpu") -> Whisper:
-    """Build a Whisper and fill it with OpenAI's pretrained weights.
+def load_whisper(
+    checkpoint_path: str | Path, device: str = "cpu", arch: Optional[ArchOptions] = None
+) -> Whisper:
+    """Build a Whisper from a checkpoint: OpenAI's, or one of ours.
 
-    `strict=True` makes loading fail on any missing, extra or wrongly shaped
-    tensor, so a successful load proves our architecture matches OpenAI's.
+    The model is rebuilt from the options saved in meta["arch"] (none in OpenAI's
+    file). Loading fails on any missing, extra or wrongly shaped tensor, so a
+    successful load proves our architecture matches the file.
+
+    Pass `arch` to start training with new layers. Only layers that `arch` adds
+    and the file does not have may then be missing. They keep their random start.
     """
     checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
     known = {f.name for f in fields(ModelDimensions)}
     dims = ModelDimensions(**{k: v for k, v in checkpoint["dims"].items() if k in known})
-    model = Whisper(dims)
-    model.load_state_dict(checkpoint["model_state_dict"], strict=True)
+    saved = ArchOptions.from_dict((checkpoint.get("meta") or {}).get("arch"))
+    arch = saved if arch is None else arch
+    model = Whisper(dims, arch)
+
+    state = checkpoint["model_state_dict"]
+    new_layers = tuple(f"{name}." for name in arch.added_layers() - saved.added_layers())
+    if new_layers:
+        # Fill in the new layers' own starting values, then load strictly as usual.
+        fresh = {k: v for k, v in model.state_dict().items() if k.startswith(new_layers)}
+        state = {**fresh, **state}
+    model.load_state_dict(state, strict=True)
     return model.to(device).eval()
