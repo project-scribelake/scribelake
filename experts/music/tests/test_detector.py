@@ -65,6 +65,7 @@ def test_load_detector_tells_files_apart(model, tmp_path):
     original = load_cnn14(PANNS, framewise=True)
     baseline = D.load_detector(PANNS, "cpu")
     assert baseline.fc_audioset.out_features == 527 and not baseline.training
+    assert baseline.kind == "panns" and baseline.split_hash is None
     with torch.inference_mode():
         want = original(audio)["framewise_output"]
         assert torch.equal(baseline.scores(audio), want[..., [137, 0]])
@@ -74,9 +75,10 @@ def test_load_detector_tells_files_apart(model, tmp_path):
     with torch.no_grad():
         model.fc_audioset.bias[0] += 3.0
     ours = tmp_path / PANNS.name
-    T.save_torch({"format": D.FORMAT, "model": T.cpu_weights(model), "meta": {"step": 5}}, ours)
+    T.save_torch({"format": D.FORMAT, "model": T.cpu_weights(model), "meta": {"step": 5, "split_hash": "abc"}}, ours)
     loaded = D.load_detector(ours, "cpu")
     assert not any(m.training for m in loaded.modules())
+    assert loaded.kind == "ours" and loaded.split_hash == "abc"
     with torch.inference_mode():
         got = loaded.scores(audio)
     assert got.shape == (2, 201, 2)

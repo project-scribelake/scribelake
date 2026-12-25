@@ -118,6 +118,11 @@ def test_absolute_levels_and_floor(stems_of, split, condition):
         got = {k: level(v) for k, v in stems.parts.items()}
         back = -20 * np.log10(stems.meta["clip_gain"])
         wanted = [k for k in ("music", "speech") if k in got] or ["noise"]
+        # The floor is there (not digital silence) but faint, at a level that with
+        # speech depends on the speech only.
+        below = got["speech" if recipe.speech else wanted[0]] - got["floor"]
+        low, high = (40, 55) if recipe.speech else (10, 25)
+        assert low - 0.1 <= below <= high + 0.1
         assert got["floor"] <= min(got[k] for k in wanted) - 10 + 0.1
         if recipe.speech:
             assert -30.1 <= got["speech"] + back <= -17.9
@@ -127,7 +132,38 @@ def test_absolute_levels_and_floor(stems_of, split, condition):
         if split != "train" and condition != "noise_only":
             assert "noise" not in got
         if "noise" in got and condition != "noise_only":
-            assert got["noise"] <= min(got[k] for k in wanted) + 0.1
+            top = got["speech"] + min(0, stems.meta["requested_db"] or 0) if recipe.speech else got[wanted[0]]
+            assert got["noise"] <= top + 0.1
+
+
+def test_background_does_not_give_music_away(splits, monkeypatch):
+    """Floor and noise under speech must look the same with and without music.
+
+    Otherwise the fine-tuned model could learn "clean background = music", which
+    the original cannot know, and the comparison would be worthless.
+    """
+    monkeypatch.setattr(M, "TRAIN_NOISE_CHANCE", 1.0)
+    # Real placing, but one fixed sound each: only the levels matter here.
+    noise = np.random.default_rng(0).standard_normal(M.CLIP_SAMPLES)
+    monkeypatch.setattr(M, "_place_noise", lambda *a: (noise.copy(), []))
+    monkeypatch.setattr(M, "_place_speech", lambda *a: (noise.copy(), np.ones(M.N_FRAMES, bool), []))
+    monkeypatch.setattr(M, "_floor", lambda rng: noise.copy())
+    song = splits["train"]["music"][0]
+    monkeypatch.setattr(M, "_place_music", lambda *a: (noise.copy(), 0, M.CLIP_SAMPLES, song, 0))
+    shares = np.array([M.CONDITIONS[c].train_share for c in MIXES])
+    levels = {"mix": [], "speech_only": []}
+    for index in range(300):
+        mixed = MIXES[int(np.searchsorted(np.cumsum(shares) / shares.sum(), (index + 0.5) / 300))]
+        for name, condition in (("mix", mixed), ("speech_only", "speech_only")):
+            got = M.make_stems(splits, "train", condition, 0, index).meta["levels_dbfs"]
+            levels[name].append([got["floor"] - got["speech"], got["noise"] - got["speech"]])
+    a, b = np.array(levels["mix"]), np.array(levels["speech_only"])
+    for column in range(2):
+        # Chance that a random speech-only clip has the louder background: 0.5 if
+        # they are alike (the first version of the mixer gave about 0.75 overall).
+        auc = np.mean(b[:, None, column] > a[None, :, column])
+        assert 0.42 < auc < 0.58
+        assert np.allclose(np.percentile(a[:, column], [10, 50, 90]), np.percentile(b[:, column], [10, 50, 90]), atol=4)
 
 
 def test_no_clipping_and_ratio_kept(splits, monkeypatch):
@@ -180,6 +216,25 @@ def test_speech_edges_match_the_sound(stems_of, split, condition):
         # Frame t covers t * 10 - 5 to t * 10 + 5 ms, and runs are [first, last + 1].
         assert np.all(np.abs(runs[:, 0] * 10 - 5 - starts) <= 10)
         assert np.all(np.abs(runs[:, 1] * 10 - 5 - ends) <= 10)
+
+
+def test_music_fades_at_its_edges(stems_of):
+    for index in range(5):
+        stems = stems_of("test", "music_louder", index)
+        x = stems.parts["music"]
+        a, b = (round(stems.meta[k] * 32000) for k in ("music_onset", "music_offset"))
+        assert a == 0 or x[a] == 0
+        assert b == M.CLIP_SAMPLES or x[b - 1] == 0
+        assert np.abs(x[a + 200 : a + 2000]).max() > 0
+
+
+def test_room_noise_is_not_taken_for_speech(splits, tmp_path):
+    """A hearing with nobody talking: steady noise only."""
+    sf.write(str(tmp_path / "room.wav"), 0.05 * np.random.default_rng(0).standard_normal(30 * RATE), RATE)
+    room = {**splits["train"]["speech"][0], "path": "room.wav", "root": "musan", "group": "room", "frames": 30 * RATE}
+    only_room = {"train": {**splits["train"], "speech": [room]}, "roots": {**splits["roots"], "musan": str(tmp_path)}}
+    with pytest.raises(RuntimeError, match="no speech"):
+        M.make_stems(only_room, "train", "speech_only", 0, 0)
 
 
 def test_fill_and_clean():
@@ -265,6 +320,12 @@ def test_same_seed_same_bytes(splits, condition):
     assert a.meta == b.meta and (a.frames == b.frames).all() and (a.loss_mask == b.loss_mask).all()
     for seed, index in ((1, 3), (0, 4)):
         assert M.make_clip(splits, "train", condition, seed, index).audio.tobytes() != a.audio.tobytes()
+
+
+def test_splits_have_their_own_random_numbers(splits):
+    ratios = {s: [M.make_clip(splits, s, "music_equal", 0, i).meta["requested_db"] for i in range(3)]
+              for s in ("val", "test")}
+    assert not set(ratios["val"]) & set(ratios["test"])
 
 
 def test_dataset_does_not_depend_on_workers(splits):

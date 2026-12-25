@@ -16,7 +16,7 @@ Nothing in model/ changes: this file only overrides what training needs.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Tuple, Union
+from typing import Optional, Tuple, Union
 
 import torch
 from torch import Tensor, nn
@@ -78,7 +78,7 @@ class MusicSpeechDetector(_Float32Frontend):
     @classmethod
     def from_panns(cls, path: Union[str, Path]) -> "MusicSpeechDetector":
         """Original PANNs weights, with only the music and speech rows of the head."""
-        kind, state = _read(path)
+        kind, state, _ = _read(path)
         if kind != "panns":
             raise ValueError(f"{path} is not the original PANNs file; training starts from the original")
         state = dict(state)
@@ -115,8 +115,8 @@ class PannsBaseline(_Float32Frontend):
         return self._framewise(audio)[..., PANNS_ROWS]
 
 
-def _read(path: Union[str, Path]) -> Tuple[str, dict]:
-    """("ours" or "panns", weights). Decided by what is in the file, not its name."""
+def _read(path: Union[str, Path]) -> Tuple[str, dict, Optional[str]]:
+    """("ours" or "panns", weights, hash of the splits file it was trained on). Decided by what is in the file, not its name."""
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(f"checkpoint not found: {path}")
@@ -128,11 +128,13 @@ def _read(path: Union[str, Path]) -> Tuple[str, dict]:
     if isinstance(checkpoint, dict) and isinstance(checkpoint.get("model"), dict):
         state = checkpoint["model"]
         if checkpoint.get("format") == FORMAT:
-            return "ours", state
+            # best.pt keeps the run information under "meta", last.pt under "fixed".
+            run = checkpoint.get("meta") or checkpoint.get("fixed") or {}
+            return "ours", state, run.get("split_hash")
         head = state.get("fc_audioset.weight")
         if "format" not in checkpoint and head is not None and tuple(head.shape) == (N_CLASSES, 2048):
             if checkpoint.get("iteration") == PANNS_ITERATION:
-                return "panns", state
+                return "panns", state, None
             raise ValueError(f"{path} is a PANNs file, but not Cnn14_DecisionLevelMax_mAP=0.385.pth "
                              f"(iteration {checkpoint.get('iteration')}, expected {PANNS_ITERATION})")
     raise ValueError(f"{path} is neither the original PANNs Cnn14_DecisionLevelMax file nor one of ours ({FORMAT})")
@@ -142,9 +144,11 @@ def load_detector(path: Union[str, Path], device: str = "cpu") -> nn.Module:
     """Load the original PANNs file, or a best.pt / last.pt of ours, ready to score.
 
     The original keeps its full 527-output head, so the "before" numbers really
-    come from the original model. Returned in eval mode, with .scores(audio).
+    come from the original model. Returned in eval mode, with .scores(audio),
+    .kind ("panns" or "ours") and .split_hash (None for the original).
     """
-    kind, state = _read(path)
+    kind, state, split_hash = _read(path)
     model = PannsBaseline() if kind == "panns" else MusicSpeechDetector()
     model.load_state_dict(state, strict=True)
+    model.kind, model.split_hash = kind, split_hash  # evaluate.py checks these
     return model.to(device).eval()

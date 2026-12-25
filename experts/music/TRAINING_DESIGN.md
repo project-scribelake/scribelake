@@ -93,7 +93,7 @@ python -m scribelake_music.train.evaluate --checkpoint <file> --val data/frozen/
 
 - LibriSpeech subsets have different speakers. We check this again by speaker ID.
 - MUSAN music is grouped by **artist**, so one artist is never in two splits.
-  Noise is grouped by file. Splitting happens before any mixing.
+  Noise is grouped by file; three known pairs of duplicate recordings stay together. Splitting happens before any mixing.
 - **Leak to avoid:** part of MUSAN speech and all of LibriSpeech come from LibriVox.
   MUSAN speech is used for training only. Files whose reader matches a dev-clean or
   test-clean speaker name, or whose reader is unknown, are dropped. The real files name no
@@ -122,9 +122,13 @@ within 40 dB of its loudest window), so pauses do not distort ratios.
 | speech only | - | - | 15% |
 | noise only | -60 to -20 dBFS | -60 to -20 dBFS | 10% |
 
-- Speech sits at -30 to -18 dBFS. Every clip gets a faint noise floor, at least
-  10 dB below its quietest wanted source, so the model cannot learn that
-  "not digital silence" means music. Training mixes also get MUSAN noise 30% of the time.
+- Speech sits at -30 to -18 dBFS. Every clip gets a faint noise floor, so the model
+  cannot learn that "not digital silence" means music. With speech in the clip it is
+  40-55 dB below the **speech**, by the same rule with and without music; otherwise 10-25 dB
+  below the only source. (The first version used the quietest source. The review showed that
+  this gave quiet music away through a cleaner background.)
+- Training clips also get MUSAN noise 30% of the time, 0-20 dB below the quietest wanted
+  source. Speech-only clips draw that level as if they were a mix, for the same reason.
 - If a mix would clip, the **whole** mix is turned down, which keeps the ratio.
 - **Music starts or stops mid-clip in every val and test music clip** (playing for
   30-70% of the time), and in half of the training ones. Without music-free time, a

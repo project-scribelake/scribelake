@@ -271,11 +271,31 @@ def format_table(before: dict, after: Optional[dict] = None, changes: Optional[d
 
 # --------------------------------------------------------------------- baseline
 
+def check_sets(val_dir: Path, test_dir: Path) -> str:
+    """Refuse swapped or mismatched frozen sets. Returns their common splits hash.
+
+    Sets made from two different splits files can share songs with each other's
+    training data, and swapped folders would choose thresholds on the test set.
+    """
+    from .mix import frozen_info
+    found = {}
+    for want, folder in (("val", val_dir), ("test", test_dir)):
+        info = frozen_info(folder)
+        if info["split"] != want:
+            raise ValueError(f"--{want} {folder} is a frozen {info['split']!r} set")
+        found[want] = info["splits_hash"]
+    if found["val"] != found["test"]:
+        raise ValueError("the val and test sets were made from different splits files")
+    return found["val"]
+
+
 def load_baseline(path: Path, set_hashes: Dict[str, str]) -> dict:
     """Read an earlier result; refuse it if it was measured on other clips."""
     result = json.loads(path.read_text(encoding="utf-8"))
     if result.get("format") != FORMAT:
         raise ValueError(f"{path} is not a result file of this evaluator (format {FORMAT})")
+    if result["checkpoint"]["kind"] != "panns":
+        raise ValueError(f"{path} does not hold results of the original PANNs, so it cannot be the Before column")
     for split, digest in set_hashes.items():
         if result["sets"][split]["set_json_sha256"] != digest:
             raise ValueError(f"{path} used a different frozen {split} set, so the numbers cannot be compared")
@@ -319,12 +339,16 @@ def evaluate(checkpoint, val_dir, test_dir, out, baseline_json=None, batch_size:
     hashes = {"val": sha256(val_dir / "set.json"), "test": sha256(test_dir / "set.json")}
     if hashes["val"] == hashes["test"]:
         raise ValueError("--val and --test are the same set")
+    splits_hash = check_sets(val_dir, test_dir)
     baseline = load_baseline(Path(baseline_json), hashes) if baseline_json is not None else None
 
     if device == "auto":
         device = "cuda" if torch.cuda.is_available() else "cpu"
     from .detector import load_detector
     detector = load_detector(checkpoint, device)
+    if detector.kind != "panns" and detector.split_hash != splits_hash:
+        raise ValueError(f"{checkpoint} was trained with another splits file than these frozen sets, "
+                         "so it may have heard test songs or speakers in training")
 
     # 1 and 2: validation, then the thresholds. Test has not been opened yet.
     val_clips = load_set(val_dir)
@@ -344,7 +368,8 @@ def evaluate(checkpoint, val_dir, test_dir, out, baseline_json=None, batch_size:
     result = {
         "format": FORMAT,
         "date": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
-        "checkpoint": {"path": str(checkpoint), "sha256": sha256(checkpoint)},
+        "checkpoint": {"path": str(checkpoint), "sha256": sha256(checkpoint), "kind": detector.kind},
+        "splits_hash": splits_hash,
         "sets": {"val": _set_info(val_dir, hashes["val"], val), "test": _set_info(test_dir, hashes["test"], test)},
         "git": git_state(),
         "device": device,

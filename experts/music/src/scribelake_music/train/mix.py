@@ -14,7 +14,10 @@ How a clip is made
 2. Music is a crop of one song. In val and test it plays 30-70% of the clip.
 3. Each part is scaled by its *gated* level: RMS over the 50 ms windows within
    40 dB of its loudest window. Pauses therefore do not count as "quiet".
-4. A faint noise floor is added, and in training sometimes MUSAN noise.
+4. A faint noise floor is added, and in training sometimes MUSAN noise. With
+   speech in the clip, both follow the same rule whether or not there is music:
+   if the background were cleaner under quiet music, the model could learn
+   "clean background = music" instead of listening for the music.
 5. If the sum would clip, everything is turned down together.
 
 Is "music under speech" really what we measure?
@@ -100,7 +103,10 @@ CONDITIONS: Dict[str, Recipe] = {
 }
 EVAL_CONDITIONS = tuple(name for name, r in CONDITIONS.items() if r.in_eval)
 SPEECH_DBFS = (-30.0, -18.0)
-FLOOR_BELOW_DB = (10.0, 25.0)  # noise floor under the quietest wanted source
+FLOOR_BELOW_DB = (10.0, 25.0)  # noise floor under the only source (no speech in the clip)
+# With speech: under the SPEECH, with or without music. 40 dB also keeps it well
+# under the quietest training music (25 dB below speech).
+FLOOR_BELOW_SPEECH_DB = (40.0, 55.0)
 TRAIN_NOISE_CHANCE = 0.3
 TRAIN_NOISE_BELOW_DB = (0.0, 20.0)  # MUSAN noise, never above the quietest source
 MUSIC_SHARE = (0.3, 0.7)
@@ -390,6 +396,14 @@ def _rng(*key) -> np.random.Generator:
     return np.random.default_rng(np.frombuffer(digest, dtype="<u4").tolist())
 
 
+def _mix_ratio(rng: np.random.Generator) -> float:
+    """A music-to-speech ratio drawn like those of the training mixes, all together."""
+    mixes = [r for r in CONDITIONS.values() if r.music and r.speech]
+    shares = np.cumsum([r.train_share for r in mixes])
+    k = int(np.searchsorted(shares, rng.random() * shares[-1], side="right"))
+    return _uniform(rng, mixes[k].train_db)
+
+
 def make_stems(splits: dict, split: str, condition: str, seed: int, index: int) -> Stems:
     """The scaled parts before summing, so ratios can be measured on them."""
     if condition not in CONDITIONS:
@@ -429,14 +443,22 @@ def make_stems(splits: dict, split: str, condition: str, seed: int, index: int) 
         only = "music" if recipe.music else "noise"
         target[only] = _uniform(rng, recipe.train_dbfs if train else recipe.eval_dbfs)
         meta["requested_dbfs"] = target[only]
-    quietest = min(target.values())
     wanted_noise = not recipe.music and not recipe.speech
     if wanted_noise or (train and rng.random() < TRAIN_NOISE_CHANCE):
         parts["noise"], sources["noise"] = _place_noise(splits, split, rng, seed, index)
         if not wanted_noise:
-            target["noise"] = quietest - _uniform(rng, TRAIN_NOISE_BELOW_DB)
+            # Up to 20 dB below the quietest wanted source. Speech without music gets
+            # the noise level of a mix whose music we "forgot", so that the noise
+            # level says nothing about whether music is there.
+            reference = min(target.values())
+            if recipe.speech:
+                reference = target["speech"] + min(0.0, ratio if recipe.music else _mix_ratio(rng))
+            target["noise"] = reference - _uniform(rng, TRAIN_NOISE_BELOW_DB)
     parts["floor"] = _floor(rng)
-    target["floor"] = quietest - _uniform(rng, FLOOR_BELOW_DB)
+    if recipe.speech:
+        target["floor"] = target["speech"] - _uniform(rng, FLOOR_BELOW_SPEECH_DB)
+    else:
+        target["floor"] = target["music" if recipe.music else "noise"] - _uniform(rng, FLOOR_BELOW_DB)
 
     gains = {name: _gain(target[name] - gated_db(x)) for name, x in parts.items()}
     for name, x in parts.items():

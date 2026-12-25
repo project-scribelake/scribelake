@@ -322,9 +322,10 @@ def scripted_validation(monkeypatch, rows):
 
 
 def test_best_checkpoint_is_the_right_step(cli, tmp_path, monkeypatch):
-    # Step 1 is the best that qualifies; step 2 has too many false alarms; step 3 is worse.
-    scripted_validation(monkeypatch, [(99, 5), (70, 5), (90, 6), (60, 1)])
-    result = cli(tmp_path / "r", "--max-steps", 3, "--eval-every", 1, "--lr", "1e-3")
+    # Step 1 is the best that qualifies. Step 2 has too many false alarms. So has step 3:
+    # fewer than step 2, but still more than the original (step 0). Step 4 is worse.
+    scripted_validation(monkeypatch, [(99, 5), (70, 5), (90, 6), (95, 5.5), (60, 1)])
+    result = cli(tmp_path / "r", "--max-steps", 4, "--eval-every", 1, "--lr", "1e-3")
     assert result["best"]["step"] == 1 and result["best"]["mean_music_f1"] == 70
     best, last = read(tmp_path / "r/best.pt"), read(tmp_path / "r/last.pt")
     assert best["format"] == FORMAT and best["meta"]["step"] == 1 and best["meta"]["val"]["mean_music_f1"] == 70

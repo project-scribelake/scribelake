@@ -30,7 +30,8 @@ speech/us-gov                no ANNOTATIONS file at all
       volunteers, so they cannot be the same recordings as LibriSpeech. KEPT, in
       train only, one group per file. The speakers are unknown, so a chance
       overlap of a person with a LibriSpeech reader cannot be fully excluded.
-noise/                       grouped by file
+noise/                       grouped by file, except a few files that hold the
+                             same recording (NOISE_TWINS), found by fingerprint
 
 LibriSpeech: dev-clean -> val, test-clean -> test, train-clean-100 -> train. A
 training speaker whose *name* equals a val or test speaker's name is dropped,
@@ -65,6 +66,11 @@ MAX_UNANNOTATED = 0.10  # more songs than this without a line = we misread the f
 # Same artist under another name. Checked by hand in MUSAN's LICENSE files; plain
 # spelling variants are found automatically by _merge_similar.
 ARTIST_ALIASES = {"jpmounier": "mounier"}
+
+# The same recording (0840 = 0671) or takes of the same sound under two names.
+NOISE_TWINS = {"noise-free-sound-0840": "noise-free-sound-0671",
+               "noise-free-sound-0043": "noise-free-sound-0037",
+               "noise-free-sound-0602": "noise-free-sound-0601"}
 
 
 class Source(TypedDict):
@@ -241,8 +247,15 @@ def _split_music(sources: List[Source], rng: np.random.Generator) -> Dict[str, L
 
 def _split_noise(sources: List[Source], rng: np.random.Generator) -> Dict[str, List[Source]]:
     n = max(1, round(EVAL_SHARE * len(sources)))
-    order = [sources[i] for i in rng.permutation(len(sources))]
-    return {"test": order[:n], "val": order[n : 2 * n], "train": order[2 * n :]}
+    groups = collections.defaultdict(list)
+    for s in sources:
+        groups[s["group"]].append(s)
+    names = sorted(groups)
+    out: Dict[str, List[Source]] = {k: [] for k in SPLITS}
+    for i in rng.permutation(len(names)):
+        files = groups[names[i]]
+        out[next((k for k in ("test", "val") if len(out[k]) + len(files) <= n), "train")] += files
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -297,7 +310,7 @@ def build_splits(musan: Union[str, Path], librispeech: Union[str, Path], seed: i
     blocked = {s["name"] for k in ("val", "test") for s in speech[k]}
     speech["train"] += _musan_speech(musan, blocked, info)
     music = _split_music(_musan_music(musan, info), np.random.default_rng([int(seed), 1]))
-    noise_files = [_source(musan, f, "musan", "noise", "file:" + f.relative_to(musan).as_posix(),
+    noise_files = [_source(musan, f, "musan", "noise", "file:" + NOISE_TWINS.get(f.stem, f.stem),
                            "musan/" + f.parent.name) for f in _wavs(musan / "noise")]
     noise = _split_noise(noise_files, np.random.default_rng([int(seed), 2]))
     splits: dict = {}

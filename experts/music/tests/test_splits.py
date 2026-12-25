@@ -204,6 +204,17 @@ def test_save_load_and_tampering(built, tmp_path, roots):
         S.load_splits(path)
 
 
+def test_noise_twins_stay_together():
+    names = [f"noise-free-sound-{i:04d}" for i in (*range(30, 50), 601, 602, 671, 840)]
+    files = [{"group": "file:" + S.NOISE_TWINS.get(n, n), "path": n} for n in names]
+    for seed in range(20):
+        parts = S._split_noise(files, np.random.default_rng(seed))
+        where = {f["path"]: k for k, part in parts.items() for f in part}
+        assert len(where) == len(names) and all(1 <= len(parts[k]) <= 2 for k in ("val", "test"))
+        for a, b in S.NOISE_TWINS.items():
+            assert where[a] == where[b]
+
+
 def test_wrong_sample_rate_raises(tmp_path, roots):
     musan = make_musan(tmp_path / "musan")
     sf.write(str(musan / "noise/free-sound/noise-0001.wav"), np.zeros(800), 8000)

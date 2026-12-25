@@ -40,7 +40,8 @@ class StandInClip:
 
 class StandInDetector:
     def __init__(self, deaf):
-        self.deaf = deaf
+        self.deaf = deaf  # the deaf one plays the original PANNs
+        self.kind, self.split_hash = ("panns", None) if deaf else ("ours", "splits-1")
 
     def scores(self, audio):
         assert audio.dtype == torch.float32 and not torch.is_autocast_enabled("cpu")
@@ -53,7 +54,10 @@ class StandInDetector:
 
 
 def make_set(split):
-    """Two clips per condition. Music plays in steps 0-15 (frames 0-511)."""
+    """Two clips per condition. Music plays in steps 0-15 (frames 0-511).
+
+    Val and test differ, so that a number taken from the wrong set is noticed.
+    """
     clips = []
     for c in M.ALL_CONDITIONS:
         for k in range(2):
@@ -64,7 +68,11 @@ def make_set(split):
                 # the very quiet music only gets 0.3; the rest 0.8
                 steps[:16, 0] = 0.3 if c == "music_quiet_alone" else 0.8
             if c == "speech_only":
-                steps[:4, 0] = 0.32  # false alarms of a model that listens below 0.35
+                steps[:2, 0], steps[2:4, 0] = 0.32, 0.31  # false alarms of a model that listens below 0.35
+                if split == "test":
+                    steps[10:12, 0] = 0.8  # false alarms of both models, in test only
+            if c == "music_equal" and split == "test":
+                steps[8:16, 0] = 0.7  # on test, a threshold of 0.7 would be better than 0.8
             if c not in ("noise_only", "music_quiet_alone"):
                 frames[:, 1] = True
                 steps[:, 1] = 0.9
@@ -80,7 +88,7 @@ def world(tmp_path, monkeypatch):
     sets = {s: make_set(s) for s in ("val", "test")}
     for s in sets:
         (tmp_path / s).mkdir()
-        (tmp_path / s / "set.json").write_text(json.dumps({"split": s}))
+        (tmp_path / s / "set.json").write_text(json.dumps({"split": s, "splits_hash": "splits-1"}))
     (tmp_path / "deaf.pth").write_text("deaf")
     (tmp_path / "good.pth").write_text("good")
 
@@ -90,6 +98,7 @@ def world(tmp_path, monkeypatch):
 
     mix, detector = types.ModuleType("mix"), types.ModuleType("detector")
     mix.load_frozen = load_frozen
+    mix.frozen_info = lambda path: json.loads((Path(path) / "set.json").read_text())
     detector.load_detector = lambda path, device: StandInDetector(Path(path).read_text() == "deaf")
     monkeypatch.setitem(sys.modules, "scribelake_music.train.mix", mix)
     monkeypatch.setitem(sys.modules, "scribelake_music.train.detector", detector)
@@ -114,8 +123,14 @@ def test_baseline_run(world, capsys):
     assert saved["thresholds"]["music_matched"] is None
     rows = saved["test"]["results"]
     assert rows["music_louder"]["value"] == 100.0 and rows["music_quiet_alone"]["value"] == 0.0
-    assert rows["speech_only"]["value"] == 0.0 and rows["speech"]["value"] == 100.0
-    assert saved["test"]["summary"]["mean_music_f1"] == 75.0
+    # Test only: 2 of 31 steps at 0.8 in speech_only = 64 of 1001 frames, and half of
+    # the "equal" music at 0.7 is missed: 2*256 / (2*256 + 256) = 66.7.
+    assert rows["speech_only"]["value"] == pytest.approx(6400 / 1001) and rows["speech"]["value"] == 100.0
+    assert saved["val"]["results"]["speech_only"]["value"] == 0.0
+    assert rows["music_equal"]["value"] == pytest.approx(200 / 3)
+    # The summary uses the validation threshold too, not the one that is best on test.
+    assert saved["test"]["summary"]["threshold"] == saved["thresholds"]["music"]
+    assert saved["test"]["summary"]["mean_music_f1"] == pytest.approx((100 + 200 / 3 + 100 + 0) / 4)
     assert saved["sets"]["test"]["clips"] == {c: 2 for c in M.ALL_CONDITIONS}
     assert saved["sets"]["test"]["distinct_music_groups"]["music_equal"] == 2
     assert saved["sets"]["test"]["distinct_music_groups"]["speech_only"] == 0
@@ -125,7 +140,7 @@ def test_baseline_run(world, capsys):
     table = capsys.readouterr().out
     assert "| Music louder than speech | music F1 | 100.0 (100.0 to 100.0) |  |  |" in table
     assert "| OpenBMAT | music F1 | not available | not available | |" in table
-    assert "| False alarms, speech only | % of time | 0.0 (0.0 to 0.0) |  |  |" in table
+    assert "| False alarms, speech only | % of time | 6.4 (6.4 to 6.4) |  |  |" in table
 
 
 def test_before_after_table(world, capsys):
@@ -133,15 +148,15 @@ def test_before_after_table(world, capsys):
     capsys.readouterr()
     after = world.run("good", "ours.json", "--baseline-json", world.dir / "baseline.json")
     # The good model hears the quiet music at 0.3 -> threshold .3, F1 100 everywhere.
-    # False alarms: 0.32 >= 0.3 in 4 of 31 steps = 128 of 1001 frames = 12.79%.
+    # False alarms on test: 6 of 31 steps = 192 of 1001 frames = 19.2%.
     assert after["thresholds"]["music"] == pytest.approx(0.3)
-    assert after["test"]["results"]["speech_only"]["value"] == pytest.approx(12800 / 1001)
-    # The baseline has 0% false alarms, so the matched threshold is just above .32.
+    assert after["test"]["results"]["speech_only"]["value"] == pytest.approx(19200 / 1001)
+    # The baseline has 0% false alarms on VAL (6.4% on test must not count), so the matched threshold is just above .32.
     # Then the quiet music (0.3) is lost again: the gain was only a looser threshold.
     # (float32 stores .32 as .31999999, so compare with the stored score.)
     assert float(np.float32(0.32)) < after["thresholds"]["music_matched"] < 0.3201
     rows = after["test"]["results"]
-    assert rows["matched/speech_only"]["value"] == 0.0
+    assert rows["matched/speech_only"]["value"] == pytest.approx(6400 / 1001)
     assert rows["matched/music_quiet_alone"]["value"] == 0.0
     assert rows["matched/music_louder"]["value"] == 100.0
     assert after["changes"]["music_quiet_alone"] == {"value": 100.0, "ci95": [100.0, 100.0]}
@@ -151,7 +166,7 @@ def test_before_after_table(world, capsys):
     assert json.loads((world.dir / "ours.json").read_text())["table"] == after["table"]
     assert ("| Very quiet music alone | music F1 | 0.0 (0.0 to 0.0) | 100.0 (100.0 to 100.0) "
             "| +100.0 (+100.0 to +100.0) |") in out
-    assert "| False alarms, speech only | % of time | 0.0 (0.0 to 0.0) | 12.8 (12.8 to 12.8) |" in out
+    assert "| False alarms, speech only | % of time | 6.4 (6.4 to 6.4) | 19.2 (19.2 to 19.2) |" in out
     assert ("| *Extra, matched false alarms:* very quiet music alone | music F1 | 0.0 (0.0 to 0.0) "
             "| 0.0 (0.0 to 0.0) | +0.0 (+0.0 to +0.0) |") in out
 
@@ -171,9 +186,58 @@ def test_test_set_cannot_change_the_thresholds(world):
     assert second["test"]["summary"] != first["test"]["summary"]
 
 
+def test_matched_threshold_is_never_lowered(world):
+    world.run("deaf", "baseline.json")
+    # The same model again: false alarms already match, so nothing may move.
+    again = world.run("deaf", "again.json", "--baseline-json", world.dir / "baseline.json")
+    assert again["thresholds"]["music_matched"] == again["thresholds"]["music"] == pytest.approx(0.8)
+
+
+def test_change_interval_resamples_songs():
+    # Six clips of two songs. One song improves a lot, the other not at all.
+    groups = ["a"] * 3 + ["b"] * 3
+    before = [[50, 0, 50, 0]] * 6
+    after = [[90, 0, 10, 0]] * 3 + [[50, 0, 50, 0]] * 3
+
+    def result(counts):
+        value = M.f1(*np.sum(counts, axis=0)[:3])
+        return {"test": {"results": {"music_equal": {"metric": "f1", "value": value}},
+                         "per_clip": {"music_equal": {"clips": list("123456"), "groups": groups, "counts": counts}}}}
+    change = E.compare(result(before), result(after), seed=0)["music_equal"]
+    by_clip = M.paired_bootstrap_ci(before, after, None, 0)
+    # Sometimes only song b is drawn: change 0. Sometimes only a: 200*90/190 - 200*50/150.
+    assert change["ci95"] == pytest.approx([0.0, 200 * 90 / 190 - 200 * 50 / 150])
+    assert by_clip[0] > 0 and by_clip[1] < change["ci95"][1]
+
+
+def test_swapped_or_mismatched_sets_are_refused(world):
+    for a, b in (("val", "test"), ("test", "val")):  # swap the two set.json files, then swap back
+        texts = [(world.dir / s / "set.json").read_text() for s in (a, b)]
+        for s, text in zip((b, a), texts):
+            (world.dir / s / "set.json").write_text(text)
+        if a == "val":
+            with pytest.raises(ValueError, match="is a frozen 'test' set"):
+                world.run("good", "a.json")
+    (world.dir / "test/set.json").write_text('{"split": "test", "splits_hash": "splits-2"}')
+    with pytest.raises(ValueError, match="different splits files"):
+        world.run("good", "a.json")
+    # Both sets agree, but our checkpoint was trained on other splits.
+    (world.dir / "val/set.json").write_text('{"split": "val", "splits_hash": "splits-2"}')
+    with pytest.raises(ValueError, match="trained with another splits file"):
+        world.run("good", "a.json")
+    assert CALLS == [] and not (world.dir / "a.json").exists()
+    world.run("deaf", "a.json")  # the original was not trained by us: any splits are fine
+
+
+def test_baseline_must_be_the_original(world):
+    world.run("good", "ours.json")
+    with pytest.raises(ValueError, match="original PANNs"):
+        world.run("good", "again.json", "--baseline-json", world.dir / "ours.json")
+
+
 def test_other_frozen_sets_are_refused(world):
     world.run("deaf", "baseline.json")
-    (world.dir / "test/set.json").write_text('{"split": "another test set"}')
+    (world.dir / "test/set.json").write_text('{"split": "test", "splits_hash": "splits-1", "seed": 9}')
     with pytest.raises(ValueError, match="different frozen test set"):
         world.run("good", "ours.json", "--baseline-json", world.dir / "baseline.json")
     assert not (world.dir / "ours.json").exists()
