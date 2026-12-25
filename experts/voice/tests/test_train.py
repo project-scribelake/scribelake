@@ -83,6 +83,24 @@ def test_variable_batch_exact_length_and_joined_text(fake_librispeech):
     assert batch.audio.shape[1] == int(round(rng.uniform(6.0, 9.0) * SAMPLE_RATE))
 
 
+def test_glued_clips_do_not_keep_reusing_the_shortest_recordings():
+    """One very short recording among many must not end up in a large share of the clips."""
+    rng = np.random.default_rng(0)
+
+    class Lengths:  # stands in for LibriSpeech: only lengths matter here
+        lengths = np.concatenate([[int(1.4 * SAMPLE_RATE)], rng.uniform(2, 16, 999) * SAMPLE_RATE]).astype(np.int64)
+        texts = [str(i) for i in range(1000)]
+
+        def audio(self, i):
+            return np.zeros(self.lengths[i], dtype=np.float32)
+
+    glue = BatchBuilder(Lengths(), BatchConfig(length_mode="variable"))
+    clips = [glue._concat_to_length(int(rng.uniform(10, 60) * SAMPLE_RATE), rng)[1].split() for _ in range(400)]
+    with_shortest = sum("0" in clip for clip in clips)
+    print("clips with the shortest recording:", with_shortest)
+    assert with_shortest < 0.05 * len(clips)
+
+
 def test_fixed30_batch(fake_librispeech):
     b = BatchBuilder(fake_librispeech, BatchConfig(batch_size=2, length_mode="fixed30"), seed=0)
     assert b.build(0).audio.shape == (2, 30 * SAMPLE_RATE)
@@ -127,6 +145,21 @@ def test_prepare_ahead_reports_errors_of_the_background_thread():
     assert [next(it), next(it)] == [0, 1]
     with pytest.raises(ValueError, match="bad file"):
         next(it)
+
+
+def test_saving_waits_for_a_file_that_is_briefly_in_use(tmp_path, monkeypatch):
+    real, tries = finetune.os.replace, []
+
+    def busy_twice(a, b):
+        tries.append(1)
+        if len(tries) <= 2:
+            raise PermissionError("in use")
+        real(a, b)
+
+    monkeypatch.setattr(finetune.os, "replace", busy_twice)
+    monkeypatch.setattr(finetune.time, "sleep", lambda s: None)
+    finetune.save_atomic({"x": 1}, tmp_path / "m.pt")
+    assert torch.load(tmp_path / "m.pt") == {"x": 1} and len(tries) == 3
 
 
 def test_full_speed_is_accepted_on_windows_and_harmless_elsewhere():

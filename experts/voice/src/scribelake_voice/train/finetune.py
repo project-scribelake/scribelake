@@ -113,7 +113,14 @@ def save_atomic(obj, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     torch.save(obj, tmp)
-    os.replace(tmp, path)
+    for wait in (0.5, 1, 2, 4, 8, None):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:  # Windows: another program (a virus scanner) has the file open
+            if wait is None:
+                raise
+            time.sleep(wait)
 
 
 # Settings that may differ when a run is continued: they do not change the training.

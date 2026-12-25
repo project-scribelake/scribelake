@@ -34,6 +34,10 @@ import soundfile as sf
 SAMPLE_RATE = 16000
 N_SAMPLES_30S = 30 * SAMPLE_RATE
 AUDIO_EXTS = (".wav", ".flac", ".ogg", ".mp3")
+# When gluing utterances to an exact length, leave a rest shorter than this silent.
+# Only a handful of recordings are short enough to fill it, so the same few phrases
+# would end thousands of clips and the model could learn to invent them.
+MIN_FILL_SAMPLES = int(2.5 * SAMPLE_RATE)
 
 
 # --------------------------------------------------------------------------
@@ -281,8 +285,9 @@ class BatchBuilder:
         """Glue whole utterances into exactly `target` samples, with joined text.
 
         We never cut an utterance (the text would no longer match). Utterances
-        are added while they fit; the few leftover samples become short natural
-        pauses between utterances, so no padding is needed at the end.
+        are added while they fit; the leftover (at most a few seconds, see
+        MIN_FILL_SAMPLES) becomes pauses between utterances, so no padding is
+        needed at the end.
         """
         lengths = self.ds.lengths
         target = max(target, int(lengths.min()))
@@ -298,7 +303,7 @@ class BatchBuilder:
             pick = int(cand[np.argmax(lengths[cand])]) if rng.random() < 0.5 else int(cand[0])
             chosen.append(pick)
             used += int(lengths[pick])
-            if target - used < int(lengths.min()):
+            if target - used < MIN_FILL_SAMPLES:
                 break
         waves = [self.ds.audio(i) for i in chosen]
         leftover = target - sum(len(w) for w in waves)
