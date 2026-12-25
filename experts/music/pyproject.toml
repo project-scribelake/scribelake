@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "scribelake-music"
+version = "0.1.0"
+description = "ScribeLake music expert: music detection with our own PANNs CNN14"
+requires-python = ">=3.10"
+dependencies = [
+    "torch",
+    "numpy",
+    "soundfile",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+# The original PANNs code, used only in tests to check our model against.
+reference = ["panns-inference", "torchlibrosa", "librosa"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

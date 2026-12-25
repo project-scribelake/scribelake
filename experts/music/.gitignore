@@ -1,0 +1,20 @@
+# environments and build output
+.venv/
+*.egg-info/
+__pycache__/
+.pytest_cache/
+
+# training runs (checkpoints, metrics): shared by hand, never committed
+runs/
+
+# datasets, model weights, generated outputs: never committed
+data/*
+!data/.gitkeep
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.onnx
+*.wav
+*.mp4
+*.npz
