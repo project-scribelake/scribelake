@@ -56,14 +56,14 @@ def test_real_noise_rows_only_with_a_folder_and_other_rows_unchanged(speech, hum
 def test_wer_counts_all_words_together():
     items = [(np.zeros(16000, dtype=np.float32), "One two, three four."), (np.zeros(32000, dtype=np.float32), "five six")]
     replies = iter(["one two three", "five six seven"])  # 1 missing + 1 extra, of 6 words
-    wer, _, audio_seconds, pairs = evaluate.run_set(lambda audio: next(replies), items)
+    wer, _, audio_seconds, pairs = evaluate.run_set(lambda audios: [next(replies) for _ in audios], items)
     assert abs(wer - 100 * 2 / 6) < 1e-9
     assert audio_seconds == 3.0
     assert pairs[0] == ["one two three four", "one two three"]
 
 
 def test_only_the_baseline_gets_the_extra_long_rows(speech, monkeypatch):
-    monkeypatch.setattr(evaluate, "decode", lambda *a: "hello world")
+    monkeypatch.setattr(evaluate, "decode_many", lambda model, tok, audios, *a: ["hello world"] * len(audios))
     monkeypatch.setattr(evaluate, "openai_long", lambda *a: "hello world")
     conds = evaluate.build_conditions(speech, 2, 1, seed=3)
     lengths = evaluate.build_lengths(speech, 1.5, seed=3)

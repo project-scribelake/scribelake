@@ -21,7 +21,7 @@ The base.en baseline gets extra long-audio rows, for contrast:
   "OpenAI long method": openai-whisper's own transcribe(), which moves a 30 s
   window along the audio. This is the fair number to beat on long audio.
 The baseline (plain base.en) is always the first column.
-Speed = seconds of computing per minute of audio (the short and ~45 s rows).
+Speed = seconds of computing per minute of audio, one ~45 s clip at a time.
 Every transcript is saved next to the scores, so they can be read by hand.
 """
 
@@ -38,7 +38,7 @@ import jiwer
 import numpy as np
 import torch
 
-from scribelake_voice.model.decode import greedy_decode
+from scribelake_voice.model.decode import greedy_decode_batch
 from scribelake_voice.model.mel import N_SAMPLES, log_mel_spectrogram, pad_or_trim
 from scribelake_voice.model.tokenizer import get_tokenizer
 from scribelake_voice.model.whisper import load_whisper
@@ -113,19 +113,31 @@ def hash_name(name: str) -> int:
 
 
 @torch.no_grad()
-def decode(model, tok, audio: np.ndarray, variable: bool, device: str) -> str:
-    """One utterance -> text. variable=True keeps the real length (any length)."""
+def decode_many(model, tok, audios: List[np.ndarray], variable: bool, device: str) -> List[str]:
+    """Clips -> texts, in the same order. variable=True keeps each clip's real length.
+
+    Clips of equal length go through the model together, 8 minutes of audio at a time.
+    """
     prompt_len = len(tok.sot_sequence_including_notimestamps)
-    if variable:
-        mel = log_mel_spectrogram(audio, n_mels=model.dims.n_mels)
-        max_new = model.dims.n_text_ctx - 8 - prompt_len  # up to 440 - prompt
-    else:
-        mel = log_mel_spectrogram(pad_or_trim(audio, N_SAMPLES), n_mels=model.dims.n_mels)
-        max_new = model.dims.n_text_ctx // 2
+    # Real length: the whole text window (448 tokens, minus a small margin and the prompt).
+    max_new = model.dims.n_text_ctx - 8 - prompt_len if variable else model.dims.n_text_ctx // 2
+    groups: Dict[int, List[int]] = {}
+    for i, audio in enumerate(audios):
+        groups.setdefault(len(audio) if variable else N_SAMPLES, []).append(i)
+    texts = [""] * len(audios)
     model.encoder.variable_length = variable
-    tokens = greedy_decode(model, mel[None].to(device), tok, max_new_tokens=max_new)
-    model.encoder.variable_length = False
-    return tok.decode(tokens).strip()
+    try:
+        for samples, members in groups.items():
+            size = min(16, max(1, 16 * N_SAMPLES // samples))
+            for k in range(0, len(members), size):
+                part = members[k : k + size]
+                mel = torch.stack([log_mel_spectrogram(pad_or_trim(audios[i], samples), n_mels=model.dims.n_mels)
+                                   for i in part])
+                for i, tokens in zip(part, greedy_decode_batch(model, mel.to(device), tok, max_new_tokens=max_new)):
+                    texts[i] = tok.decode(tokens).strip()
+    finally:
+        model.encoder.variable_length = False
+    return texts
 
 
 def openai_long(reference, audio: np.ndarray) -> str:
@@ -135,41 +147,42 @@ def openai_long(reference, audio: np.ndarray) -> str:
                                 fp16=fp16)["text"]
 
 
-def run_set(transcribe: Callable[[np.ndarray], str], items):
+def run_set(transcribe: Callable[[List[np.ndarray]], List[str]], items):
     """-> (WER, seconds of computing, seconds of audio, [[reference, transcript], ...])."""
-    pairs, t0 = [], time.time()
-    for audio, text in items:
-        pairs.append([normalize(text), normalize(transcribe(audio))])
+    t0 = time.time()
+    written = transcribe([audio for audio, _ in items])
     elapsed = time.time() - t0
+    pairs = [[normalize(text), normalize(w)] for (_, text), w in zip(items, written)]
     wer = 100.0 * jiwer.wer([r for r, _ in pairs], [h for _, h in pairs])
     return wer, elapsed, sum(len(a) for a, _ in items) / SAMPLE_RATE, pairs
 
 
 def evaluate_model(model, tok, conds, lengths, short_variable: bool, device: str, reference=None):
     """Score one model. `reference` (OpenAI's own model) adds the baseline's extra rows."""
-    res, texts, elapsed, audio_s = {}, {}, 0.0, 0.0
+    res, texts = {}, {}
 
     def ours(variable):
-        return lambda audio: decode(model, tok, audio, variable, device)
+        return lambda audios: decode_many(model, tok, audios, variable, device)
 
     def add(name, transcribe, items):
-        wer, el, au, texts[name] = run_set(transcribe, items)
+        wer, elapsed, seconds, texts[name] = run_set(transcribe, items)
         res[name] = round(wer, 2)
-        return el, au
+        return elapsed / (seconds / 60.0)
 
     for name in CONDITIONS:
         if conds[name]:
-            el, au = add(name, ours(name == "long ~45s" or short_variable), conds[name])
-            elapsed += el; audio_s += au
+            speed = add(name, ours(name == "long ~45s" or short_variable), conds[name])
     for name, items in lengths.items():
         add(name, ours(True), items)
+    if conds["long ~45s"]:
+        # These clips all differ in length, so they run one by one: the honest speed for one video.
+        res["sec per min audio (~45s clips)"] = round(speed, 2)
     if reference is not None:
         if conds["long ~45s"]:
             add("long ~45s, 30s window", ours(False), conds["long ~45s"])
         for name, items in {"long ~45s": conds["long ~45s"], **lengths}.items():
             if items and len(items[0][0]) > N_SAMPLES:
-                add(f"{name}, OpenAI long method", lambda audio: openai_long(reference, audio), items)
-    res["sec per min audio"] = round(elapsed / (audio_s / 60.0), 2)
+                add(f"{name}, OpenAI long method", lambda audios: [openai_long(reference, a) for a in audios], items)
     return res, texts
 
 

@@ -38,7 +38,6 @@ def suppressed_tokens(tokenizer) -> List[int]:
     return sorted(set(ids))
 
 
-@torch.no_grad()
 def greedy_decode(
     model,
     mel: Tensor,
@@ -56,6 +55,23 @@ def greedy_decode(
     already processed and is fed only the newest token each step; the output is
     identical to use_cache=False, just much faster.
     """
+    return greedy_decode_batch(model, mel, tokenizer, without_timestamps, max_new_tokens, use_cache)[0]
+
+
+@torch.no_grad()
+def greedy_decode_batch(
+    model,
+    mel: Tensor,
+    tokenizer,
+    without_timestamps: bool = True,
+    max_new_tokens: Optional[int] = None,
+    use_cache: bool = True,
+) -> List[List[int]]:
+    """greedy_decode for several clips of the same length at once: [batch, n_mels, frames].
+
+    The clips do not influence each other. One step for 16 clips takes a GPU about
+    as long as one step for 1 clip, so scoring many clips is much faster this way.
+    """
     # 1. Listen once. The encoder output does not change while we write, so it
     #    is computed a single time and reused at every step.
     audio_features = model.encoder(mel)
@@ -67,16 +83,18 @@ def greedy_decode(
         if without_timestamps
         else tokenizer.sot_sequence
     )
-    tokens = torch.tensor([prompt], device=mel.device)
+    tokens = torch.tensor([prompt] * mel.shape[0], device=mel.device)
     sample_begin = len(prompt)
 
     # 3. Rules that forbid some tokens (see suppressed_tokens).
     banned = suppressed_tokens(tokenizer)
     # At the very first step the model must not end immediately or write only a space.
-    banned_first = banned + tokenizer.encode(" ") + [tokenizer.eot]
+    banned_first = torch.tensor(banned + tokenizer.encode(" ") + [tokenizer.eot], device=mel.device)
+    banned = torch.tensor(banned, device=mel.device)
 
     # The decoder can look at 448 tokens; half of that is the budget for new text.
     limit = max_new_tokens or model.dims.n_text_ctx // 2
+    finished = torch.zeros(mel.shape[0], dtype=torch.bool, device=mel.device)
 
     with contextlib.ExitStack() as stack:
         cache = stack.enter_context(kv_cache_hooks(model.decoder)) if use_cache else None
@@ -92,18 +110,19 @@ def greedy_decode(
             first_step = tokens.shape[1] == sample_begin
             logits[:, banned_first if first_step else banned] = -np.inf
 
-            # 6. Greedy choice: the highest score wins.
-            next_token = logits.argmax(dim=-1, keepdim=True)
-            tokens = torch.cat([tokens, next_token], dim=-1)
+            # 6. Greedy choice: the highest score wins. A finished clip only gets
+            #    more end tokens while it waits for the others.
+            next_token = logits.argmax(dim=-1)
+            next_token[finished] = tokenizer.eot
+            tokens = torch.cat([tokens, next_token[:, None]], dim=-1)
 
-            # 7. Stop when the model says the transcript is finished.
-            if next_token.item() == tokenizer.eot:
+            # 7. Stop when the model says every transcript is finished.
+            finished |= next_token == tokenizer.eot
+            if finished.all():
                 break
 
-    written = tokens[0, sample_begin:].tolist()
-    if written and written[-1] == tokenizer.eot:
-        written = written[:-1]
-    return written
+    written = tokens[:, sample_begin:].tolist()
+    return [row[: row.index(tokenizer.eot)] if tokenizer.eot in row else row for row in written]
 
 
 def transcribe_audio(model, tokenizer, audio: np.ndarray, variable_length: bool = False) -> str:

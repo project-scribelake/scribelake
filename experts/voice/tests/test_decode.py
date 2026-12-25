@@ -4,10 +4,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 import whisper as ref_whisper
 
 from scribelake_voice.audio import load_audio
-from scribelake_voice.model.decode import greedy_decode, suppressed_tokens, transcribe_audio
+from scribelake_voice.model.decode import greedy_decode, greedy_decode_batch, suppressed_tokens, transcribe_audio
 from scribelake_voice.model.mel import N_SAMPLES, log_mel_spectrogram, pad_or_trim
 from scribelake_voice.model.tokenizer import get_tokenizer
 from scribelake_voice.model.whisper import load_whisper
@@ -64,3 +65,16 @@ def test_max_new_tokens_is_respected(models):
     ours, _, tok = models
     mel = log_mel_spectrogram(pad_or_trim(np.zeros(16000, dtype=np.float32), N_SAMPLES))[None]
     assert len(greedy_decode(ours, mel, tok, max_new_tokens=3)) <= 3
+
+
+@pytest.mark.skipif(not SPEECH.exists(), reason="data/samples/speech.wav not generated")
+def test_clips_in_one_batch_do_not_influence_each_other(models):
+    """Different clips, one of which finishes early: each gets the tokens it gets alone."""
+    ours, ref, tok = models
+    speech = load_audio(SPEECH)
+    t = np.arange(4 * 16000) / 16000
+    clips = [speech, speech[: 3 * 16000], (0.3 * np.sin(2 * np.pi * 330 * t)).astype(np.float32)]
+    mel = torch.stack([log_mel_spectrogram(pad_or_trim(c, N_SAMPLES)) for c in clips])
+    together = greedy_decode_batch(ours, mel, tok)
+    assert together == [reference_tokens(ref, m[None]) for m in mel]
+    assert len({len(row) for row in together}) > 1
