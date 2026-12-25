@@ -1,0 +1,80 @@
+# Fine-tuning the music detector on the RTX 4080 (issue #7, Part B)
+
+For whoever runs the training. Finish Part A of issue #7 first (all tests pass, none
+skipped, and torch sees the GPU). Run everything in PowerShell from `experts\music`,
+on branch `a3-music`. Why things are done this way: [TRAINING_DESIGN.md](TRAINING_DESIGN.md).
+
+You need about 45 GB of free disk. **Nothing here has run on a GPU yet**, so please report
+any error with its full message.
+
+```powershell
+git pull
+.\.venv\Scripts\python -m pip install -e ".[dev,reference]"
+.\.venv\Scripts\python -m pytest -q      # expected: 282 passed
+```
+
+## 1. Data (once)
+
+```powershell
+.\.venv\Scripts\python scripts\download_musan.py         # 11.1 GB
+.\.venv\Scripts\python scripts\download_librispeech.py   # 7.1 GB
+.\.venv\Scripts\python -m scribelake_music.train.splits  # opens every file once: about 10 minutes
+```
+
+An interrupted download continues when you run it again. The last line of the third command
+should show a hash starting with `6f8240784497`. If it differs, stop and report it.
+
+## 2. Freeze the validation and test clips (once)
+
+```powershell
+.\.venv\Scripts\python -m scribelake_music.train.mix freeze --split val  --out data/frozen/val
+.\.venv\Scripts\python -m scribelake_music.train.mix freeze --split test --out data/frozen/test
+```
+
+Never make these again after step 3, or before and after cannot be compared.
+
+## 3. Baseline: the original model, before any training
+
+```powershell
+$W = "data/weights/Cnn14_DecisionLevelMax_mAP=0.385.pth"
+.\.venv\Scripts\python -m scribelake_music.train.evaluate --checkpoint $W --val data/frozen/val --test data/frozen/test --out runs/baseline.json
+```
+
+## 4. Memory test: 20 steps
+
+```powershell
+.\.venv\Scripts\python -m scribelake_music.train.finetune --out runs/mem16 --max-steps 20 --no-val --batch-size 16
+```
+
+If it runs out of memory, or says the memory is almost full, use this instead:
+
+```powershell
+.\.venv\Scripts\python -m scribelake_music.train.finetune --out runs/mem8 --max-steps 20 --no-val --batch-size 8 --grad-accum 2
+```
+
+**Stop here and report** the peak memory, the time per step and the waiting time for data.
+Full training takes about 6,000 x the time per step, plus 13 validations.
+If the wait for data is more than about 10%, try `--workers 6` or `8` in a new 20-step test.
+
+## 5. Training (only after the maintainer's OK)
+
+```powershell
+.\.venv\Scripts\python -m scribelake_music.train.finetune --out runs/ft1 --batch-size 16
+```
+
+Use `--batch-size 8 --grad-accum 2` if step 4 needed it. After an interruption, run the same
+command with `--resume` added. Keep the laptop plugged in and switch off sleep mode.
+
+## 6. The same test again, once
+
+```powershell
+.\.venv\Scripts\python -m scribelake_music.train.evaluate --checkpoint runs/ft1/best.pt --val data/frozen/val --test data/frozen/test --baseline-json runs/baseline.json --out runs/ft1_test.json
+```
+
+This prints the before and after table. If there is no `best.pt`, no checkpoint kept false
+alarms as low as the original. That is a result too: report it, and do not test other checkpoints.
+
+## Send back
+
+`runs/baseline.json`, `runs/mem16/metrics.json`, `runs/ft1/metrics.json`, `runs/ft1_test.json`, the
+printed table and any errors. Share `runs/ft1/best.pt` by Google Drive. Never commit `data/` or `runs/`.
