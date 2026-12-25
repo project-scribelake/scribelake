@@ -4,25 +4,32 @@
 
 WER (word error rate) = wrong words per 100 spoken words (substitutions +
 deletions + insertions, divided by reference words, x100). Lower is better.
-It is computed with jiwer after a simple normaliser that we wrote: lowercase,
-remove punctuation except apostrophes, collapse repeated spaces. (This is NOT
-OpenAI's full English normaliser, so numbers are only comparable inside this
-table.)
+It is computed with jiwer, twice, after two ways of making texts comparable:
+  - our simple normaliser: lowercase, no accents, no punctuation except apostrophes,
+    single spaces;
+  - OpenAI's English normaliser, which also treats spellings as equal (missus = mrs,
+    favourite = favorite). Look at this one when comparing with base.en: a model
+    fine-tuned on LibriSpeech may gain in the first table only by its spelling.
 
 Conditions (generated from a seed, so every checkpoint hears identical audio):
   clean, music at 10 dB and 0 dB SNR, noise at 10 dB and 0 dB SNR (computer-made
   noise), and real noise at 10 dB and 0 dB when --noise-dir is given,
-  long = several utterances glued to ~45 s, decoded in ONE pass with
-  variable_length=True.
+  long = several utterances glued to at least 45 s (about 45 to 65 s), decoded in
+  ONE pass with variable_length=True.
   length 5s ... 90s (only with --length-minutes): clean utterances glued to exactly
   that length, decoded in ONE pass. Every row has the same total amount of audio.
-The base.en baseline gets extra long-audio rows, for contrast:
-  "30s window": pads/cuts to 30 s, so everything after 30 s is lost;
+  "padded to 30s": the same short clips fed the way Whisper expects. Compare a model
+  in the way it was trained: base.en was never shown clips without padding, and
+  often repeats itself on them.
+Long audio, for contrast:
+  "30s window" (baseline only): cuts at 30 s, so everything after 30 s is lost;
   "OpenAI long method": openai-whisper's own transcribe(), which moves a 30 s
-  window along the audio. This is the fair number to beat on long audio.
+  window along the audio (greedy, no retries). This is the fair number to beat on
+  long audio. Every model that still has OpenAI's exact layers gets it, so an
+  improvement from fine-tuning alone is not mistaken for one from reading in one pass.
 The baseline (plain base.en) is always the first column.
-Speed = seconds of computing per minute of audio, one ~45 s clip at a time.
-Every transcript is saved next to the scores, so they can be read by hand.
+Speed = seconds of computing per minute of audio, one long clip at a time.
+Every transcript is saved as written, so it can be read by hand or scored again.
 """
 
 from __future__ import annotations
@@ -31,6 +38,7 @@ import argparse
 import json
 import re
 import time
+import unicodedata
 from pathlib import Path
 from typing import Callable, Dict, List, Tuple
 
@@ -41,7 +49,7 @@ import torch
 from scribelake_voice.model.decode import greedy_decode_batch
 from scribelake_voice.model.mel import N_SAMPLES, log_mel_spectrogram, pad_or_trim
 from scribelake_voice.model.tokenizer import get_tokenizer
-from scribelake_voice.model.whisper import load_whisper
+from scribelake_voice.model.whisper import ArchOptions, load_whisper
 from scribelake_voice.train.data import (
     NOISE_KINDS, SAMPLE_RATE, BatchBuilder, BatchConfig, LibriSpeech, NoiseSources, SoundFolder, mix_noise,
     synthetic_noise,
@@ -55,7 +63,8 @@ LENGTHS_S = (5, 15, 30, 60, 90)
 
 
 def normalize(text: str) -> str:
-    """lowercase, drop punctuation except apostrophes, collapse spaces."""
+    """lowercase, drop accents and punctuation except apostrophes, collapse spaces."""
+    text = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
     text = re.sub(r"[^a-z0-9' ]+", " ", text.lower())
     return re.sub(r"\s+", " ", text).strip()
 
@@ -116,7 +125,7 @@ def hash_name(name: str) -> int:
 def decode_many(model, tok, audios: List[np.ndarray], variable: bool, device: str) -> List[str]:
     """Clips -> texts, in the same order. variable=True keeps each clip's real length.
 
-    Clips of equal length go through the model together, 8 minutes of audio at a time.
+    Clips of equal length go through the model together, up to 16 minutes of audio at a time.
     """
     prompt_len = len(tok.sot_sequence_including_notimestamps)
     # Real length: the whole text window (448 tokens, minus a small margin and the prompt).
@@ -128,7 +137,7 @@ def decode_many(model, tok, audios: List[np.ndarray], variable: bool, device: st
     model.encoder.variable_length = variable
     try:
         for samples, members in groups.items():
-            size = min(16, max(1, 16 * N_SAMPLES // samples))
+            size = min(64, max(1, 32 * N_SAMPLES // samples))
             for k in range(0, len(members), size):
                 part = members[k : k + size]
                 mel = torch.stack([log_mel_spectrogram(pad_or_trim(audios[i], samples), n_mels=model.dims.n_mels)
@@ -147,54 +156,59 @@ def openai_long(reference, audio: np.ndarray) -> str:
                                 fp16=fp16)["text"]
 
 
-def run_set(transcribe: Callable[[List[np.ndarray]], List[str]], items):
-    """-> (WER, seconds of computing, seconds of audio, [[reference, transcript], ...])."""
-    t0 = time.time()
-    written = transcribe([audio for audio, _ in items])
-    elapsed = time.time() - t0
-    pairs = [[normalize(text), normalize(w)] for (_, text), w in zip(items, written)]
-    wer = 100.0 * jiwer.wer([r for r, _ in pairs], [h for _, h in pairs])
-    return wer, elapsed, sum(len(a) for a, _ in items) / SAMPLE_RATE, pairs
+def openai_normalizer() -> Callable[[str], str]:
+    from whisper.normalizers import EnglishTextNormalizer
+    return EnglishTextNormalizer()
 
 
-def evaluate_model(model, tok, conds, lengths, short_variable: bool, device: str, reference=None):
-    """Score one model. `reference` (OpenAI's own model) adds the baseline's extra rows."""
-    res, texts = {}, {}
+def word_error_rate(pairs: List[List[str]], normalizer: Callable[[str], str]) -> float:
+    """WER over all [reference, transcript] pairs together, not the mean over clips."""
+    return 100.0 * jiwer.wer([normalizer(r) for r, _ in pairs], [normalizer(h) for _, h in pairs])
+
+
+def evaluate_model(model, tok, conds, lengths, short_variable: bool, device: str, reference=None,
+                   is_baseline: bool = False):
+    """-> ({row: transcripts as [reference, transcript] pairs}, seconds per minute of audio).
+
+    `reference` is the same weights in OpenAI's own model, for the rows that use its long method.
+    """
+    texts, speed = {}, None
+
+    def add(name, transcribe, items):
+        t0 = time.time()
+        written = transcribe([audio for audio, _ in items])
+        seconds = sum(len(audio) for audio, _ in items) / SAMPLE_RATE
+        texts[name] = [[text, w] for (_, text), w in zip(items, written)]
+        return (time.time() - t0) / (seconds / 60.0)
 
     def ours(variable):
         return lambda audios: decode_many(model, tok, audios, variable, device)
 
-    def add(name, transcribe, items):
-        wer, elapsed, seconds, texts[name] = run_set(transcribe, items)
-        res[name] = round(wer, 2)
-        return elapsed / (seconds / 60.0)
-
+    long_rows = {"long ~45s": conds["long ~45s"], **lengths}
     for name in CONDITIONS:
         if conds[name]:
-            speed = add(name, ours(name == "long ~45s" or short_variable), conds[name])
+            took = add(name, ours(name == "long ~45s" or short_variable), conds[name])
+            if name == "long ~45s":  # all of different length, so decoded one by one, like one video
+                speed = round(took, 2)
     for name, items in lengths.items():
+        if len(items[0][0]) < N_SAMPLES:
+            add(f"{name}, padded to 30s", ours(False), items)
         add(name, ours(True), items)
-    if conds["long ~45s"]:
-        # These clips all differ in length, so they run one by one: the honest speed for one video.
-        res["sec per min audio (~45s clips)"] = round(speed, 2)
+    if is_baseline and conds["long ~45s"]:
+        add("long ~45s, 30s window", ours(False), conds["long ~45s"])
     if reference is not None:
-        if conds["long ~45s"]:
-            add("long ~45s, 30s window", ours(False), conds["long ~45s"])
-        for name, items in {"long ~45s": conds["long ~45s"], **lengths}.items():
+        for name, items in long_rows.items():
             if items and len(items[0][0]) > N_SAMPLES:
                 add(f"{name}, OpenAI long method", lambda audios: [openai_long(reference, a) for a in audios], items)
-    return res, texts
+    return texts, speed
 
 
-def format_table(results: Dict[str, dict]) -> str:
+def format_table(results: Dict[str, dict], title: str) -> str:
     names = list(results)
-    rows = list(next(iter(results.values())).keys())
-    for r in {k for v in results.values() for k in v}:
-        if r not in rows:
-            rows.append(r)
-    w0 = max(len(r) for r in rows) + 2
+    rows = list(dict.fromkeys(r for res in results.values() for r in res))
+    w0 = max(len(r) for r in rows + [title]) + 2
     cw = [max(len(n), 8) + 2 for n in names]
-    lines = ["WER (wrong words per 100, lower is better)".ljust(w0) + "".join(n.rjust(c) for n, c in zip(names, cw))]
+    lines = [title.ljust(w0) + "".join(n.rjust(c) for n, c in zip(names, cw))]
     for r in rows:
         lines.append(r.ljust(w0) + "".join(str(results[n].get(r, "-")).rjust(c) for n, c in zip(names, cw)))
     return "\n".join(lines)
@@ -226,24 +240,29 @@ def main(argv=None):
                              a.music_dir, a.noise_dir)
     lengths = build_lengths(ds, a.length_minutes, a.seed) if a.length_minutes > 0 else {}
     tok = get_tokenizer()
-    results, transcripts = {}, {}
+    transcripts, speeds = {}, {}
     for label, path in [("baseline", a.base)] + [(Path(c).parent.name or Path(c).stem, c) for c in a.checkpoint]:
-        while label in results:
+        while label in transcripts:
             label += "'"
         model = load_whisper(path, device=device)
         model.encoder.use_fast_attention()  # same output, faster on long clips
         reference = None
-        if label == "baseline":
+        if model.arch == ArchOptions():  # still OpenAI's exact layers
             import whisper
             reference = whisper.load_model(str(path), device=device)
         print(f"evaluating {label} ...", flush=True)
-        results[label], transcripts[label] = evaluate_model(model, tok, conds, lengths, a.short_mode == "variable",
-                                                            device, reference)
-    table = format_table(results)
-    print(table)
+        transcripts[label], speeds[label] = evaluate_model(model, tok, conds, lengths, a.short_mode == "variable",
+                                                           device, reference, is_baseline=label == "baseline")
+    results = {}
+    for title, normalizer in (("WER, our normaliser", normalize), ("WER, OpenAI normaliser", openai_normalizer())):
+        results[title] = {label: {row: round(word_error_rate(pairs, normalizer), 2) for row, pairs in rows.items()}
+                          for label, rows in transcripts.items()}
+        print(format_table(results[title], title + " (lower is better)"), end="\n\n")
+    print(format_table({k: {"seconds per minute of audio": v} for k, v in speeds.items()}, "Speed"))
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"results": results, "args": vars(a), "n": n, "device": device}, indent=2))
+    out.write_text(json.dumps({"results": results, "seconds_per_minute": speeds, "args": vars(a), "n": n,
+                               "device": device}, indent=2))
     texts = out.with_suffix(".texts.json")
     texts.write_text(json.dumps(transcripts, indent=1), encoding="utf-8")
     print(f"wrote {out} and {texts}")

@@ -54,22 +54,37 @@ def test_real_noise_rows_only_with_a_folder_and_other_rows_unchanged(speech, hum
 
 
 def test_wer_counts_all_words_together():
-    items = [(np.zeros(16000, dtype=np.float32), "One two, three four."), (np.zeros(32000, dtype=np.float32), "five six")]
-    replies = iter(["one two three", "five six seven"])  # 1 missing + 1 extra, of 6 words
-    wer, _, audio_seconds, pairs = evaluate.run_set(lambda audios: [next(replies) for _ in audios], items)
-    assert abs(wer - 100 * 2 / 6) < 1e-9
-    assert audio_seconds == 3.0
-    assert pairs[0] == ["one two three four", "one two three"]
+    pairs = [["One two, three four.", "one two three"], ["five six", "five six seven"]]  # 1 missing + 1 extra, of 6
+    assert abs(evaluate.word_error_rate(pairs, evaluate.normalize) - 100 * 2 / 6) < 1e-9
 
 
-def test_only_the_baseline_gets_the_extra_long_rows(speech, monkeypatch):
-    monkeypatch.setattr(evaluate, "decode_many", lambda model, tok, audios, *a: ["hello world"] * len(audios))
+def test_normalisers():
+    assert evaluate.normalize("The Prot\u00e9g\u00e9s, don't  STOP!") == "the proteges don't stop"
+    pairs = [["missus smith's favourite", "Mrs. Smith's favorite."]]
+    assert evaluate.word_error_rate(pairs, evaluate.normalize) > 60
+    assert evaluate.word_error_rate(pairs, evaluate.openai_normalizer()) == 0
+
+
+def test_which_model_gets_which_rows(speech, monkeypatch):
+    fed = []
+
+    def fake(model, tok, audios, variable, device):
+        fed.append(variable)
+        return ["Hello world"] * len(audios)
+
+    monkeypatch.setattr(evaluate, "decode_many", fake)
     monkeypatch.setattr(evaluate, "openai_long", lambda *a: "hello world")
     conds = evaluate.build_conditions(speech, 2, 1, seed=3)
     lengths = evaluate.build_lengths(speech, 1.5, seed=3)
-    ours, _ = evaluate.evaluate_model(None, None, conds, lengths, False, "cpu")
-    base, texts = evaluate.evaluate_model(None, None, conds, lengths, False, "cpu", reference=object())
-    assert set(base) - set(ours) == {"long ~45s, 30s window", "long ~45s, OpenAI long method",
-                                     "length 60s, OpenAI long method", "length 90s, OpenAI long method"}
-    assert len(texts["length 90s"]) == 1
-    assert "length 90s" in evaluate.format_table({"baseline": base, "A": ours})
+    changed, _ = evaluate.evaluate_model(None, None, conds, lengths, False, "cpu")
+    ours, _ = evaluate.evaluate_model(None, None, conds, lengths, False, "cpu", reference=object())
+    base, speed = evaluate.evaluate_model(None, None, conds, lengths, False, "cpu", reference=object(), is_baseline=True)
+    # Short clips: both ways, for every model.
+    assert {"length 5s", "length 5s, padded to 30s", "length 15s, padded to 30s", "length 90s"} <= set(changed)
+    assert "length 30s, padded to 30s" not in changed  # the same thing
+    assert set(ours) - set(changed) == {f"{n}, OpenAI long method" for n in ("long ~45s", "length 60s", "length 90s")}
+    assert set(base) - set(ours) == {"long ~45s, 30s window"}
+    assert base["length 90s"][0][1] == "Hello world"  # kept as written
+    assert speed is not None and True in fed and False in fed
+    table = evaluate.format_table({"baseline": {k: 1 for k in base}, "D": {k: 2 for k in changed}}, "WER")
+    assert table.count("\n") == len(base) and "-" in table.splitlines()[-1]
