@@ -76,7 +76,11 @@ python -m scribelake_voice.train.finetune --train-root $TR --val-root $VA --out 
 ```
 (Use `--amp fp16` if the GPU does not support bf16. Each run prints loss every 10 steps and writes `runs/<X>/model.pt` and `runs/<X>/metrics.json`; it also records `peak_gpu_memory_gb` there.)
 
-**Memory:** unmeasured. We only ran on CPU. Please tell us the `peak_gpu_memory_gb` value from each `metrics.json`.
+**If a run stops** (crash, reboot, Ctrl+C), run exactly the same command again with `--resume` added. It continues from the last save (every `--eval-every` steps, 100 by default) and gives the same result as a run that never stopped. Starting again in the same folder without `--resume` is refused, so a run is never overwritten by accident.
+
+**Memory:** read `peak_gpu_memory_gb` (used by the training) and `peak_gpu_reserved_gb` (held on the card) in each `metrics.json`. On Windows, going over the card's memory may not crash: it can spill into normal memory and become very slow instead, so compare the reserved number with your card.
+
+**Keep training, validation and test sounds apart.** Use one folder of songs for `--music-dir`, a second for `--val-music-dir`, and a third only for the final `evaluate` command (`--noise-dir` and `--val-noise-dir` work the same way). If you leave out the `--val-` options, validation reuses the training sounds.
 
 ### Windows (PowerShell) and laptop GPUs with about 12 GB
 

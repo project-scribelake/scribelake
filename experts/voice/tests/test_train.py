@@ -13,6 +13,7 @@ from scribelake_voice.model.whisper import load_whisper
 from scribelake_voice.train.data import (
     SAMPLE_RATE, BatchBuilder, BatchConfig, LibriSpeech, mix_noise, synthetic_music, synthetic_noise,
 )
+from scribelake_voice.train import finetune
 from scribelake_voice.train.finetune import IGNORE, build_labels, compute_loss, save_checkpoint
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -138,3 +139,42 @@ def test_tiny_overfit_loss_goes_down():
         opt.zero_grad()
         losses.append(loss.item())
     assert losses[-1] < losses[0] - 0.1, losses
+
+
+@needs_weights
+def test_resumed_run_equals_uninterrupted_run(fake_librispeech, tmp_path, monkeypatch):
+    root = str(fake_librispeech.root)
+
+    def args(out, *extra):
+        return ["--train-root", root, "--val-root", root, "--out", str(tmp_path / out), "--device", "cpu",
+                "--length-mode", "variable", "--length-range", "2", "4", "--batch-size", "1", "--grad-accum", "2",
+                "--max-steps", "4", "--eval-every", "2", "--val-batches", "1", "--log-every", "3", *extra]
+
+    whole = finetune.main(args("whole"))
+
+    # Stop a second run in the middle of step 4 (after the save at step 2).
+    real, calls = finetune.compute_loss, []
+
+    def stops(*a):
+        calls.append(1)
+        if len(calls) == 9:  # 1 validation + 2 steps x 2 + 1 validation + step 3 (2 calls), then step 4
+            raise KeyboardInterrupt
+        return real(*a)
+
+    monkeypatch.setattr(finetune, "compute_loss", stops)
+    with pytest.raises(KeyboardInterrupt):
+        finetune.main(args("stopped"))
+    monkeypatch.setattr(finetune, "compute_loss", real)
+
+    with pytest.raises(SystemExit, match="--resume"):  # never overwrite a run by accident
+        finetune.main(args("stopped"))
+    with pytest.raises(ValueError, match="lr was"):  # nor continue it with other settings
+        finetune.main(args("stopped", "--resume", "--lr", "1e-3"))
+    resumed = finetune.main(args("stopped", "--resume"))
+
+    assert [m["loss"] for m in resumed["train"]] == [m["loss"] for m in whole["train"]]
+    assert resumed["val"] == whole["val"]
+    a, b = (load_whisper(tmp_path / d / "model.pt").state_dict() for d in ("whole", "stopped"))
+    assert all(torch.equal(a[k], b[k]) for k in a)
+    start = load_whisper(WEIGHTS).state_dict()
+    assert any(not torch.equal(a[k], start[k]) for k in a)  # and it did train

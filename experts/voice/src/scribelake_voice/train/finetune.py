@@ -10,6 +10,10 @@ The decoder sequence is  <sot> <notimestamps> " the words" <eot>.  The first
 two tokens are just the fixed start-up prompt: the model never has to guess
 them, so we MASK them out of the loss (label -100). Otherwise the loss would
 reward/penalise something that has nothing to do with listening.
+
+A stopped run can be continued: run the same command again with --resume. It
+picks up from the last save (every --eval-every steps) and gives the same result
+as a run that never stopped.
 """
 
 from __future__ import annotations
@@ -17,6 +21,8 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
+import random
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -74,11 +80,56 @@ def batch_to_tensors(batch, tokenizer, model: Whisper, device: str):
 
 def save_checkpoint(model: Whisper, path: Path, meta: Optional[dict] = None) -> None:
     """OpenAI-compatible: {"dims": dict, "model_state_dict": ...} (+ ignored extra "meta")."""
-    path.parent.mkdir(parents=True, exist_ok=True)
     state = {k: v.detach().cpu() for k, v in model.state_dict().items()}
     ckpt = {"dims": asdict(model.dims), "model_state_dict": state,
             "meta": {**(meta or {}), "arch": asdict(model.arch)}}
-    torch.save(ckpt, path)
+    save_atomic(ckpt, path)
+
+
+def save_atomic(obj, path: Path) -> None:
+    """Write to a temporary file, then swap it in: a crash never leaves half a file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    torch.save(obj, tmp)
+    os.replace(tmp, path)
+
+
+# Settings that may differ when a run is continued: they do not change the training.
+RESUME_MAY_DIFFER = {"resume", "out", "log_every"}
+
+
+def save_state(path: Path, progress: dict, metrics: dict, model, opt, scaler) -> None:
+    """Everything needed to continue a run, in one file (about 0.9 GB for base.en)."""
+    save_atomic({
+        "progress": progress, "metrics": metrics,
+        "model": model.state_dict(), "optimizer": opt.state_dict(), "scaler": scaler.state_dict(),
+        "random": {"python": random.getstate(), "numpy": np.random.get_state(), "torch": torch.get_rng_state(),
+                   "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else []},
+    }, path)
+
+
+def load_state(path: Path, args: dict, model, opt, scaler) -> Tuple[dict, dict]:
+    """Restore a save_state file in place. -> (progress, metrics)."""
+    # weights_only=False because of the random states. This file is always our own.
+    s = torch.load(path, map_location="cpu", weights_only=False)
+    before = {**vars(build_parser().parse_args(["--train-root", "", "--out", ""])), **s["metrics"]["args"]}
+    changed = [k for k in args if k not in RESUME_MAY_DIFFER and _plain(before[k]) != _plain(args[k])]
+    if changed:
+        raise ValueError("cannot resume with different settings: "
+                         + ", ".join(f"{k} was {before[k]}, now {args[k]}" for k in changed))
+    model.load_state_dict(s["model"], strict=True)
+    opt.load_state_dict(s["optimizer"])
+    scaler.load_state_dict(s["scaler"])
+    random.setstate(s["random"]["python"])
+    np.random.set_state(s["random"]["numpy"])
+    torch.set_rng_state(s["random"]["torch"])
+    if s["random"]["cuda"] and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all(s["random"]["cuda"])
+    return s["progress"], s["metrics"]
+
+
+def _plain(value):
+    return list(value) if isinstance(value, tuple) else value
 
 
 def lr_at(step: int, max_steps: int, warmup: int, base_lr: float) -> float:
@@ -101,7 +152,7 @@ def validate(model, tokenizer, builder: BatchBuilder, n_batches: int, device: st
     return total / max(count, 1)
 
 
-def parse_args(argv=None):
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--base", default=str(ROOT / "data/weights/base.en.pt"), help="starting checkpoint")
     p.add_argument("--train-root", required=True)
@@ -109,6 +160,8 @@ def parse_args(argv=None):
     p.add_argument("--out", required=True, help="output folder")
     p.add_argument("--music-dir", default=None)
     p.add_argument("--noise-dir", default=None)
+    p.add_argument("--val-music-dir", default=None, help="music for the validation loss (default: --music-dir)")
+    p.add_argument("--val-noise-dir", default=None, help="noise for the validation loss (default: --noise-dir)")
     p.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
     p.add_argument("--amp", default="none", choices=["none", "bf16", "fp16"])
     p.add_argument("--lr", type=float, default=1e-5)
@@ -124,14 +177,15 @@ def parse_args(argv=None):
     p.add_argument("--clean-prob", type=float, default=0.2)
     p.add_argument("--snr-range", type=float, nargs=2, default=(-5.0, 20.0), metavar=("MIN_DB", "MAX_DB"))
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--eval-every", type=int, default=100)
+    p.add_argument("--resume", action="store_true", help="continue a stopped run in --out")
+    p.add_argument("--eval-every", type=int, default=100, help="validate and save every N steps")
     p.add_argument("--val-batches", type=int, default=4)
     p.add_argument("--log-every", type=int, default=10)
-    return p.parse_args(argv)
+    return p
 
 
 def main(argv=None) -> dict:
-    a = parse_args(argv)
+    a = build_parser().parse_args(argv)
     device = ("cuda" if torch.cuda.is_available() else "cpu") if a.device == "auto" else a.device
     torch.manual_seed(a.seed)
     out = Path(a.out)
@@ -144,19 +198,20 @@ def main(argv=None) -> dict:
     model.to(device).train()
     tok = get_tokenizer()
 
-    def make_builder(root, seed):
+    def make_builder(root, seed, music_dir, noise_dir):
         ds = LibriSpeech(root)
         src = NoiseSources(
             dataset=ds,
-            noise_dir=SoundFolder(a.noise_dir) if a.noise_dir else None,
-            music_dir=SoundFolder(a.music_dir) if a.music_dir else None,
+            noise_dir=SoundFolder(noise_dir) if noise_dir else None,
+            music_dir=SoundFolder(music_dir) if music_dir else None,
         )
         cfg = BatchConfig(a.batch_size, a.clean_prob, a.noise_prob, a.music_prob, tuple(a.snr_range),
                           a.length_mode, tuple(a.length_range))
         return BatchBuilder(ds, cfg, src, seed)
 
-    train_b = make_builder(a.train_root, a.seed)
-    val_b = make_builder(a.val_root, a.seed + 1) if a.val_root else None
+    train_b = make_builder(a.train_root, a.seed, a.music_dir, a.noise_dir)
+    val_b = make_builder(a.val_root, a.seed + 1, a.val_music_dir or a.music_dir,
+                         a.val_noise_dir or a.noise_dir) if a.val_root else None
 
     params = [p for p in model.parameters() if p.requires_grad]
     opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=0.01)
@@ -170,53 +225,78 @@ def main(argv=None) -> dict:
 
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp and a.amp == "fp16")
 
-    metrics = {"args": vars(a), "device": device, "train": [], "val": []}
-    ckpt_path = out / "model.pt"
+    ckpt_path, state_path = out / "model.pt", out / "state.pt"
     meta = {"length_mode": a.length_mode, "freeze_encoder_layers": a.freeze_encoder_layers,
             "max_steps": a.max_steps}
-    t0, run_loss, run_n = time.time(), 0.0, 0
-    first_val = None
-    if val_b is not None:
+    metrics = {"args": vars(a), "device": device, "train": [], "val": []}
+    # step = finished steps, data_seconds = time spent waiting for audio (part of seconds)
+    progress = {"step": 0, "seconds": 0.0, "data_seconds": 0.0, "loss_sum": 0.0, "loss_n": 0}
+    if state_path.exists():
+        if not a.resume:
+            raise SystemExit(f"{out} already holds a run. Add --resume to continue it, or choose another --out.")
+        progress, metrics = load_state(state_path, vars(a), model, opt, scaler)
+        print(f"resuming after step {progress['step']}", flush=True)
+    elif a.resume:
+        print("nothing to resume yet: starting from step 0", flush=True)
+    t0 = time.time() - progress["seconds"]
+
+    def write_metrics():
+        metrics["seconds"], metrics["data_seconds"] = time.time() - t0, progress["data_seconds"]
+        if device == "cuda":  # reserved = what PyTorch really holds on the card, always >= allocated
+            for key, now in (("peak_gpu_memory_gb", torch.cuda.max_memory_allocated()),
+                             ("peak_gpu_reserved_gb", torch.cuda.max_memory_reserved())):
+                metrics[key] = max(metrics.get(key, 0.0), now / 1e9)
+        (out / "metrics.json").write_text(json.dumps(metrics, indent=2, default=str))
+
+    if val_b is not None and progress["step"] == 0:
         first_val = validate(model, tok, val_b, a.val_batches, device, amp_ctx)
         metrics["val"].append({"step": 0, "loss": first_val})
         print(f"step 0  val_loss {first_val:.4f}", flush=True)
 
-    for step in range(a.max_steps):
+    for step in range(progress["step"], a.max_steps):
         for g in opt.param_groups:
             g["lr"] = lr_at(step, a.max_steps, warmup, a.lr)
         for micro in range(a.grad_accum):
+            t_data = time.time()
             batch = train_b.build(step * a.grad_accum + micro)
             mel, inp, tgt = batch_to_tensors(batch, tok, model, device)
+            progress["data_seconds"] += time.time() - t_data
             with amp_ctx():
                 loss = compute_loss(model, mel, inp, tgt)
             scaler.scale(loss / a.grad_accum).backward()
-            run_loss += loss.item()
-            run_n += 1
+            value = loss.item()
+            if not math.isfinite(value):
+                raise RuntimeError(f"loss became {value} at step {step + 1}")
+            progress["loss_sum"] += value
+            progress["loss_n"] += 1
         scaler.unscale_(opt)
         torch.nn.utils.clip_grad_norm_(params, 1.0)
         scaler.step(opt)
         scaler.update()
         opt.zero_grad(set_to_none=True)
 
-        if (step + 1) % a.log_every == 0 or step + 1 == a.max_steps:
-            avg = run_loss / run_n
-            metrics["train"].append({"step": step + 1, "loss": avg, "lr": opt.param_groups[0]["lr"],
+        done, last = step + 1, step + 1 == a.max_steps
+        if done % a.log_every == 0 or last:
+            avg = progress["loss_sum"] / progress["loss_n"]
+            metrics["train"].append({"step": done, "loss": avg, "lr": opt.param_groups[0]["lr"],
                                      "seconds": time.time() - t0})
-            print(f"step {step + 1}/{a.max_steps}  loss {avg:.4f}  lr {opt.param_groups[0]['lr']:.2e}  "
+            print(f"step {done}/{a.max_steps}  loss {avg:.4f}  lr {opt.param_groups[0]['lr']:.2e}  "
                   f"{time.time() - t0:.0f}s", flush=True)
-            run_loss, run_n = 0.0, 0
-        if val_b is not None and ((step + 1) % a.eval_every == 0 or step + 1 == a.max_steps):
-            v = validate(model, tok, val_b, a.val_batches, device, amp_ctx)
-            metrics["val"].append({"step": step + 1, "loss": v})
-            print(f"step {step + 1}  val_loss {v:.4f}", flush=True)
+            progress["loss_sum"], progress["loss_n"] = 0.0, 0
+        if done % a.eval_every == 0 or last:
+            if val_b is not None:
+                v = validate(model, tok, val_b, a.val_batches, device, amp_ctx)
+                metrics["val"].append({"step": done, "loss": v})
+                print(f"step {done}  val_loss {v:.4f}", flush=True)
             save_checkpoint(model, ckpt_path, meta)
-        (out / "metrics.json").write_text(json.dumps(metrics, indent=2, default=str))
+            progress["step"], progress["seconds"] = done, time.time() - t0
+            write_metrics()
+            save_state(state_path, progress, metrics, model, opt, scaler)
+        else:
+            write_metrics()
 
-    save_checkpoint(model, ckpt_path, meta)
     metrics["checkpoint"] = str(ckpt_path)
-    if device == "cuda":
-        metrics["peak_gpu_memory_gb"] = torch.cuda.max_memory_allocated() / 1e9
-    (out / "metrics.json").write_text(json.dumps(metrics, indent=2, default=str))
+    write_metrics()
     print(f"saved {ckpt_path}")
     return metrics
 
