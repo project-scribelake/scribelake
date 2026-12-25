@@ -1,5 +1,6 @@
 """Fast tests for the fine-tuning pipeline. No downloads: fake LibriSpeech is generated."""
 
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +15,8 @@ from scribelake_voice.train.data import (
     SAMPLE_RATE, BatchBuilder, BatchConfig, LibriSpeech, mix_noise, synthetic_music, synthetic_noise,
 )
 from scribelake_voice.train import finetune
-from scribelake_voice.train.finetune import IGNORE, build_labels, compute_loss, save_checkpoint
+from scribelake_voice.train.finetune import IGNORE, build_labels, compute_loss, prepare_ahead, save_checkpoint
+from scribelake_voice.train.speed import use_full_speed
 
 ROOT = Path(__file__).resolve().parents[1]
 WEIGHTS = ROOT / "data" / "weights" / "base.en.pt"
@@ -102,6 +104,33 @@ def test_label_masking_ignores_prompt():
     # truncation to context
     long_in, _ = build_labels(tok, ["word " * 1000], n_ctx=448)
     assert long_in.shape[1] == 448
+
+
+@pytest.mark.parametrize("ahead", [0, 1, 3, 50])
+def test_prepare_ahead_keeps_order_and_content(ahead, fake_librispeech):
+    cfg = BatchConfig(batch_size=1, length_mode="variable", length_range=(2.0, 6.0))
+    build = BatchBuilder(fake_librispeech, cfg, seed=1).build
+    got = list(prepare_ahead(build, 5, 12, ahead))
+    assert len(got) == 7
+    for i, batch in enumerate(got):
+        expected = build(5 + i)
+        assert np.array_equal(batch.audio, expected.audio) and batch.texts == expected.texts
+
+
+def test_prepare_ahead_reports_errors_of_the_background_thread():
+    def broken(i):
+        if i == 2:
+            raise ValueError("bad file")
+        return i
+
+    it = prepare_ahead(broken, 0, 5, ahead=4)
+    assert [next(it), next(it)] == [0, 1]
+    with pytest.raises(ValueError, match="bad file"):
+        next(it)
+
+
+def test_full_speed_is_accepted_on_windows_and_harmless_elsewhere():
+    assert use_full_speed() is (sys.platform == "win32")
 
 
 @needs_weights

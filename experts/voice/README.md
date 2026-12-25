@@ -80,6 +80,7 @@ src/scribelake_voice/
     data.py         LibriSpeech reader, music/noise mixing, variable-length batches
     finetune.py     fine-tuning script
     evaluate.py     WER table: baseline vs fine-tuned checkpoints
+    speed.py        stops Windows from slowing down long runs
 scripts/download_librispeech.py   downloads LibriSpeech subsets
 TRAIN_ON_GPU.md                   step-by-step sheet for the GPU training runs
 ```

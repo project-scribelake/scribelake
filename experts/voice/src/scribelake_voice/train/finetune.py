@@ -24,9 +24,11 @@ import math
 import os
 import random
 import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Callable, Iterator, List, Optional, Tuple
 
 import numpy as np
 import torch
@@ -38,6 +40,7 @@ from scribelake_voice.model.whisper import Whisper, load_whisper
 from scribelake_voice.train.data import (
     BatchBuilder, BatchConfig, LibriSpeech, NoiseSources, SoundFolder,
 )
+from scribelake_voice.train.speed import use_full_speed
 
 IGNORE = -100
 ROOT = Path(__file__).resolve().parents[3]  # experts/voice
@@ -72,10 +75,29 @@ def compute_loss(model: Whisper, mel: torch.Tensor, inputs: torch.Tensor, target
     return F.cross_entropy(logits.float().reshape(-1, logits.shape[-1]), targets.reshape(-1), ignore_index=IGNORE)
 
 
-def batch_to_tensors(batch, tokenizer, model: Whisper, device: str):
-    mel = torch.stack([log_mel_spectrogram(a, n_mels=model.dims.n_mels) for a in batch.audio]).to(device)
-    inputs, targets = build_labels(tokenizer, batch.texts, model.dims.n_text_ctx)
-    return mel, inputs.to(device), targets.to(device)
+def batch_to_tensors(batch, tokenizer, model: Whisper):
+    mel = torch.stack([log_mel_spectrogram(a, n_mels=model.dims.n_mels) for a in batch.audio])
+    return (mel, *build_labels(tokenizer, batch.texts, model.dims.n_text_ctx))
+
+
+def prepare_ahead(prepare: Callable, first: int, last: int, ahead: int) -> Iterator:
+    """Yield prepare(first), ..., prepare(last - 1), made up to `ahead` items early.
+
+    Reading and mixing audio takes about as long as the GPU needs to train on it, so
+    ONE background thread does it while the GPU works. A thread, not extra processes:
+    those ran a 16 GB Windows laptop out of memory. Order and content do not change.
+    """
+    if ahead <= 0:
+        yield from map(prepare, range(first, last))
+        return
+    pool, waiting = ThreadPoolExecutor(max_workers=1), deque()
+    try:
+        for i in range(first, last):
+            while len(waiting) < ahead and i + len(waiting) < last:
+                waiting.append(pool.submit(prepare, i + len(waiting)))
+            yield waiting.popleft().result()
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def save_checkpoint(model: Whisper, path: Path, meta: Optional[dict] = None) -> None:
@@ -95,7 +117,7 @@ def save_atomic(obj, path: Path) -> None:
 
 
 # Settings that may differ when a run is continued: they do not change the training.
-RESUME_MAY_DIFFER = {"resume", "out", "log_every"}
+RESUME_MAY_DIFFER = {"resume", "out", "log_every", "prepare_ahead"}
 
 
 def save_state(path: Path, progress: dict, metrics: dict, model, opt, scaler) -> None:
@@ -140,16 +162,15 @@ def lr_at(step: int, max_steps: int, warmup: int, base_lr: float) -> float:
 
 
 @torch.no_grad()
-def validate(model, tokenizer, builder: BatchBuilder, n_batches: int, device: str, amp_ctx) -> float:
+def validate(model, batches: list, device: str, amp_ctx) -> float:
     model.eval()
-    total, count = 0.0, 0
-    for i in range(n_batches):
-        mel, inp, tgt = batch_to_tensors(builder.build(10_000_000 + i), tokenizer, model, device)
+    total = 0.0
+    for batch in batches:
+        mel, inp, tgt = (t.to(device) for t in batch)
         with amp_ctx():
             total += compute_loss(model, mel, inp, tgt).item()
-        count += 1
     model.train()
-    return total / max(count, 1)
+    return total / max(len(batches), 1)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -180,12 +201,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--resume", action="store_true", help="continue a stopped run in --out")
     p.add_argument("--eval-every", type=int, default=100, help="validate and save every N steps")
     p.add_argument("--val-batches", type=int, default=4)
+    p.add_argument("--prepare-ahead", type=int, default=8,
+                   help="batches kept ready by one background thread (0 = no background work)")
     p.add_argument("--log-every", type=int, default=10)
     return p
 
 
 def main(argv=None) -> dict:
     a = build_parser().parse_args(argv)
+    use_full_speed()
     device = ("cuda" if torch.cuda.is_available() else "cpu") if a.device == "auto" else a.device
     torch.manual_seed(a.seed)
     out = Path(a.out)
@@ -248,18 +272,21 @@ def main(argv=None) -> dict:
                 metrics[key] = max(metrics.get(key, 0.0), now / 1e9)
         (out / "metrics.json").write_text(json.dumps(metrics, indent=2, default=str))
 
+    # The same validation clips every time, so prepare them once.
+    val_set = [batch_to_tensors(val_b.build(10_000_000 + i), tok, model) for i in range(a.val_batches)] if val_b else []
     if val_b is not None and progress["step"] == 0:
-        first_val = validate(model, tok, val_b, a.val_batches, device, amp_ctx)
+        first_val = validate(model, val_set, device, amp_ctx)
         metrics["val"].append({"step": 0, "loss": first_val})
         print(f"step 0  val_loss {first_val:.4f}", flush=True)
 
+    batches = prepare_ahead(lambda i: batch_to_tensors(train_b.build(i), tok, model),
+                            progress["step"] * a.grad_accum, a.max_steps * a.grad_accum, a.prepare_ahead)
     for step in range(progress["step"], a.max_steps):
         for g in opt.param_groups:
             g["lr"] = lr_at(step, a.max_steps, warmup, a.lr)
-        for micro in range(a.grad_accum):
+        for _ in range(a.grad_accum):
             t_data = time.time()
-            batch = train_b.build(step * a.grad_accum + micro)
-            mel, inp, tgt = batch_to_tensors(batch, tok, model, device)
+            mel, inp, tgt = (t.to(device) for t in next(batches))
             progress["data_seconds"] += time.time() - t_data
             with amp_ctx():
                 loss = compute_loss(model, mel, inp, tgt)
@@ -285,7 +312,7 @@ def main(argv=None) -> dict:
             progress["loss_sum"], progress["loss_n"] = 0.0, 0
         if done % a.eval_every == 0 or last:
             if val_b is not None:
-                v = validate(model, tok, val_b, a.val_batches, device, amp_ctx)
+                v = validate(model, val_set, device, amp_ctx)
                 metrics["val"].append({"step": done, "loss": v})
                 print(f"step {done}  val_loss {v:.4f}", flush=True)
             save_checkpoint(model, ckpt_path, meta)

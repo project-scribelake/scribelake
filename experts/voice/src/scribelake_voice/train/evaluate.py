@@ -46,6 +46,7 @@ from scribelake_voice.train.data import (
     NOISE_KINDS, SAMPLE_RATE, BatchBuilder, BatchConfig, LibriSpeech, NoiseSources, SoundFolder, mix_noise,
     synthetic_noise,
 )
+from scribelake_voice.train.speed import use_full_speed
 
 ROOT = Path(__file__).resolve().parents[3]
 CONDITIONS = ["clean", "music 10dB", "music 0dB", "noise 10dB", "noise 0dB", "real noise 10dB", "real noise 0dB",
@@ -203,6 +204,7 @@ def main(argv=None):
     p.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
     p.add_argument("--out", default="eval_results.json")
     a = p.parse_args(argv)
+    use_full_speed()
     device = ("cuda" if torch.cuda.is_available() else "cpu") if a.device == "auto" else a.device
 
     ds = LibriSpeech(a.root)
