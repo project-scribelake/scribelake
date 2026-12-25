@@ -10,12 +10,19 @@ OpenAI's full English normaliser, so numbers are only comparable inside this
 table.)
 
 Conditions (generated from a seed, so every checkpoint hears identical audio):
-  clean, music at 10 dB and 0 dB SNR, noise at 10 dB and 0 dB SNR,
+  clean, music at 10 dB and 0 dB SNR, noise at 10 dB and 0 dB SNR (computer-made
+  noise), and real noise at 10 dB and 0 dB when --noise-dir is given,
   long = several utterances glued to ~45 s, decoded in ONE pass with
-  variable_length=True. The base.en baseline also gets "long (30 s window)":
-  the plain OpenAI path that pads/cuts to 30 s, for contrast.
+  variable_length=True.
+  length 5s ... 90s (only with --length-minutes): clean utterances glued to exactly
+  that length, decoded in ONE pass. Every row has the same total amount of audio.
+The base.en baseline gets extra long-audio rows, for contrast:
+  "30s window": pads/cuts to 30 s, so everything after 30 s is lost;
+  "OpenAI long method": openai-whisper's own transcribe(), which moves a 30 s
+  window along the audio. This is the fair number to beat on long audio.
 The baseline (plain base.en) is always the first column.
-Speed = seconds of computing per minute of audio (all conditions together).
+Speed = seconds of computing per minute of audio (the short and ~45 s rows).
+Every transcript is saved next to the scores, so they can be read by hand.
 """
 
 from __future__ import annotations
@@ -25,7 +32,7 @@ import json
 import re
 import time
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Callable, Dict, List, Tuple
 
 import jiwer
 import numpy as np
@@ -36,11 +43,14 @@ from scribelake_voice.model.mel import N_SAMPLES, log_mel_spectrogram, pad_or_tr
 from scribelake_voice.model.tokenizer import get_tokenizer
 from scribelake_voice.model.whisper import load_whisper
 from scribelake_voice.train.data import (
-    NOISE_KINDS, SAMPLE_RATE, LibriSpeech, NoiseSources, SoundFolder, mix_noise, synthetic_noise,
+    NOISE_KINDS, SAMPLE_RATE, BatchBuilder, BatchConfig, LibriSpeech, NoiseSources, SoundFolder, mix_noise,
+    synthetic_noise,
 )
 
 ROOT = Path(__file__).resolve().parents[3]
-CONDITIONS = ["clean", "music 10dB", "music 0dB", "noise 10dB", "noise 0dB", "long ~45s"]
+CONDITIONS = ["clean", "music 10dB", "music 0dB", "noise 10dB", "noise 0dB", "real noise 10dB", "real noise 0dB",
+              "long ~45s"]
+LENGTHS_S = (5, 15, 30, 60, 90)
 
 
 def normalize(text: str) -> str:
@@ -53,18 +63,22 @@ def build_conditions(ds: LibriSpeech, n: int, n_long: int, seed: int, music_dir=
     """-> {condition: [(audio, reference_text), ...]} (deterministic)."""
     rng = np.random.default_rng(seed)
     order = rng.permutation(len(ds))[:n]
-    src = NoiseSources(dataset=ds, music_dir=SoundFolder(music_dir) if music_dir else None,
-                       noise_dir=SoundFolder(noise_dir) if noise_dir else None)
+    src = NoiseSources(dataset=ds, music_dir=SoundFolder(music_dir) if music_dir else None)
+    real_noise = SoundFolder(noise_dir) if noise_dir else None
     short = [ds.item(int(i)) for i in order]
     conds: Dict[str, List[Tuple[np.ndarray, str]]] = {"clean": short}
-    for name, snr in (("music 10dB", 10), ("music 0dB", 0), ("noise 10dB", 10), ("noise 0dB", 0)):
+    for name, snr in (("music 10dB", 10), ("music 0dB", 0), ("noise 10dB", 10), ("noise 0dB", 0),
+                      ("real noise 10dB", 10), ("real noise 0dB", 0)):
         items = []
+        if name.startswith("real noise") and real_noise is None:
+            conds[name] = items
+            continue
         for k, (audio, text) in enumerate(short):
             r = np.random.default_rng([seed, hash_name(name), k])
             if name.startswith("music"):
                 bg = src.music(len(audio), r)
-            elif src.noise_dir is not None:
-                bg = src.noise(len(audio), r)
+            elif name.startswith("real noise"):
+                bg = real_noise.crop(len(audio), r)
             else:  # cycle white/pink/brown/babble so each kind is represented
                 bg = synthetic_noise(NOISE_KINDS[k % len(NOISE_KINDS)], len(audio), r, ds)
             items.append((mix_noise(audio, bg, snr), text))
@@ -80,6 +94,17 @@ def build_conditions(ds: LibriSpeech, n: int, n_long: int, seed: int, music_dir=
         long_items.append((np.concatenate(audio), " ".join(texts)))
     conds["long ~45s"] = long_items
     return conds
+
+
+def build_lengths(ds: LibriSpeech, minutes: float, seed: int) -> Dict[str, List[Tuple[np.ndarray, str]]]:
+    """Clean clips of exactly 5, 15, 30, 60 and 90 s, `minutes` of audio for each length."""
+    glue = BatchBuilder(ds, BatchConfig(length_mode="variable"))
+    out = {}
+    for seconds in LENGTHS_S:
+        rng = np.random.default_rng([seed, seconds])
+        n = max(1, round(minutes * 60 / seconds))
+        out[f"length {seconds}s"] = [glue._concat_to_length(seconds * SAMPLE_RATE, rng)[:2] for _ in range(n)]
+    return out
 
 
 def hash_name(name: str) -> int:
@@ -102,30 +127,49 @@ def decode(model, tok, audio: np.ndarray, variable: bool, device: str) -> str:
     return tok.decode(tokens).strip()
 
 
-def run_set(model, tok, items, variable: bool, device: str):
-    refs, hyps = [], []
-    t0, seconds = time.time(), 0.0
+def openai_long(reference, audio: np.ndarray) -> str:
+    """OpenAI's own way to read long audio: a 30 s window that moves along (greedy, no retries)."""
+    fp16 = next(reference.parameters()).device.type == "cuda"
+    return reference.transcribe(audio, language="en", temperature=0.0, condition_on_previous_text=False,
+                                fp16=fp16)["text"]
+
+
+def run_set(transcribe: Callable[[np.ndarray], str], items):
+    """-> (WER, seconds of computing, seconds of audio, [[reference, transcript], ...])."""
+    pairs, t0 = [], time.time()
     for audio, text in items:
-        hyps.append(normalize(decode(model, tok, audio, variable, device)))
-        refs.append(normalize(text))
-        seconds += len(audio) / SAMPLE_RATE
+        pairs.append([normalize(text), normalize(transcribe(audio))])
     elapsed = time.time() - t0
-    return 100.0 * jiwer.wer(refs, hyps), elapsed, seconds
+    wer = 100.0 * jiwer.wer([r for r, _ in pairs], [h for _, h in pairs])
+    return wer, elapsed, sum(len(a) for a, _ in items) / SAMPLE_RATE, pairs
 
 
-def evaluate_model(model, tok, conds, short_variable: bool, device: str, is_baseline: bool):
-    res, elapsed, audio_s = {}, 0.0, 0.0
-    for name in CONDITIONS:
-        items = conds[name]
-        if not items:
-            continue
-        wer, el, au = run_set(model, tok, items, variable=(name == "long ~45s") or short_variable, device=device)
+def evaluate_model(model, tok, conds, lengths, short_variable: bool, device: str, reference=None):
+    """Score one model. `reference` (OpenAI's own model) adds the baseline's extra rows."""
+    res, texts, elapsed, audio_s = {}, {}, 0.0, 0.0
+
+    def ours(variable):
+        return lambda audio: decode(model, tok, audio, variable, device)
+
+    def add(name, transcribe, items):
+        wer, el, au, texts[name] = run_set(transcribe, items)
         res[name] = round(wer, 2)
-        elapsed += el; audio_s += au
-    if is_baseline and conds["long ~45s"]:
-        res["long ~45s, 30s window"] = round(run_set(model, tok, conds["long ~45s"], False, device)[0], 2)
+        return el, au
+
+    for name in CONDITIONS:
+        if conds[name]:
+            el, au = add(name, ours(name == "long ~45s" or short_variable), conds[name])
+            elapsed += el; audio_s += au
+    for name, items in lengths.items():
+        add(name, ours(True), items)
+    if reference is not None:
+        if conds["long ~45s"]:
+            add("long ~45s, 30s window", ours(False), conds["long ~45s"])
+        for name, items in {"long ~45s": conds["long ~45s"], **lengths}.items():
+            if items and len(items[0][0]) > N_SAMPLES:
+                add(f"{name}, OpenAI long method", lambda audio: openai_long(reference, audio), items)
     res["sec per min audio"] = round(elapsed / (audio_s / 60.0), 2)
-    return res
+    return res, texts
 
 
 def format_table(results: Dict[str, dict]) -> str:
@@ -151,7 +195,9 @@ def main(argv=None):
     p.add_argument("--n-long", type=int, default=None, help="number of ~45 s clips (default n/10)")
     p.add_argument("--seed", type=int, default=1234)
     p.add_argument("--music-dir", default=None)
-    p.add_argument("--noise-dir", default=None)
+    p.add_argument("--noise-dir", default=None, help="adds the 'real noise' rows")
+    p.add_argument("--length-minutes", type=float, default=0.0,
+                   help="minutes of audio per 'length' row (0 = leave these rows out)")
     p.add_argument("--short-mode", default="pad", choices=["pad", "variable"],
                    help="how short clips are fed: padded to 30 s (OpenAI way) or at real length")
     p.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
@@ -163,18 +209,29 @@ def main(argv=None):
     n = min(a.n, len(ds))
     conds = build_conditions(ds, n, a.n_long if a.n_long is not None else max(1, n // 10), a.seed,
                              a.music_dir, a.noise_dir)
+    lengths = build_lengths(ds, a.length_minutes, a.seed) if a.length_minutes > 0 else {}
     tok = get_tokenizer()
-    results = {}
+    results, transcripts = {}, {}
     for label, path in [("baseline", a.base)] + [(Path(c).parent.name or Path(c).stem, c) for c in a.checkpoint]:
         while label in results:
             label += "'"
         model = load_whisper(path, device=device)
+        model.encoder.use_fast_attention()  # same output, faster on long clips
+        reference = None
+        if label == "baseline":
+            import whisper
+            reference = whisper.load_model(str(path), device=device)
         print(f"evaluating {label} ...", flush=True)
-        results[label] = evaluate_model(model, tok, conds, a.short_mode == "variable", device, label == "baseline")
+        results[label], transcripts[label] = evaluate_model(model, tok, conds, lengths, a.short_mode == "variable",
+                                                            device, reference)
     table = format_table(results)
     print(table)
-    Path(a.out).write_text(json.dumps({"results": results, "n": n, "seed": a.seed, "device": device}, indent=2))
-    print(f"wrote {a.out}")
+    out = Path(a.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps({"results": results, "args": vars(a), "n": n, "device": device}, indent=2))
+    texts = out.with_suffix(".texts.json")
+    texts.write_text(json.dumps(transcripts, indent=1), encoding="utf-8")
+    print(f"wrote {out} and {texts}")
     return results
 
 
