@@ -96,7 +96,8 @@ python -m scribelake_music.train.evaluate --checkpoint <file> --val data/frozen/
   Noise is grouped by file. Splitting happens before any mixing.
 - **Leak to avoid:** part of MUSAN speech and all of LibriSpeech come from LibriVox.
   MUSAN speech is used for training only. Files whose reader matches a dev-clean or
-  test-clean speaker name, or whose reader is unknown, are dropped.
+  test-clean speaker name, or whose reader is unknown, are dropped. The real files name no
+  readers, so all of MUSAN's LibriVox speech is dropped and only its `us-gov` part is used.
 - Downloads: MUSAN 11.1 GB, LibriSpeech 7.1 GB (train-clean-100, dev-clean, test-clean).
 
 **Sample rate limit.** Both sets are 16 kHz, so after resampling to 32 kHz there
@@ -108,7 +109,7 @@ full-band audio. Only OpenBMAT, or a full-band music source, can show this.
 
 10 s, 32 kHz mono. Levels are RMS over the active parts of a source (50 ms windows
 within 40 dB of its loudest window), so pauses do not distort ratios.
-"dB" below is music level minus speech level.
+"dB" below is the music level minus the level of the speech that plays under it.
 
 | Condition | Training range | Val and test range | Training share |
 |---|---|---|---:|
