@@ -25,7 +25,7 @@ Long audio, for contrast:
   "30s window" (baseline only): cuts at 30 s, so everything after 30 s is lost;
   "OpenAI long method": openai-whisper's own transcribe(), which moves a 30 s
   window along the audio (greedy, no retries). This is the fair number to beat on
-  long audio. Every model that still has OpenAI's exact layers gets it, so an
+  long audio. Every model that writes text with OpenAI's exact layers gets it, so an
   improvement from fine-tuning alone is not mistaken for one from reading in one pass.
 The baseline (plain base.en) is always the first column.
 Speed = seconds of computing per minute of audio, one long clip at a time.
@@ -39,6 +39,7 @@ import json
 import re
 import time
 import unicodedata
+from dataclasses import asdict
 from pathlib import Path
 from typing import Callable, Dict, List, Tuple
 
@@ -49,7 +50,7 @@ import torch
 from scribelake_voice.model.decode import greedy_decode_batch
 from scribelake_voice.model.mel import N_SAMPLES, log_mel_spectrogram, pad_or_trim
 from scribelake_voice.model.tokenizer import get_tokenizer
-from scribelake_voice.model.whisper import ArchOptions, load_whisper
+from scribelake_voice.model.whisper import ADDED_LAYERS, load_whisper
 from scribelake_voice.train.data import (
     NOISE_KINDS, SAMPLE_RATE, BatchBuilder, BatchConfig, LibriSpeech, NoiseSources, SoundFolder, mix_noise,
     synthetic_noise,
@@ -149,6 +150,20 @@ def decode_many(model, tok, audios: List[np.ndarray], variable: bool, device: st
     return texts
 
 
+def openai_twin(model):
+    """The same weights in OpenAI's own model. None with rotary positions, which it does not have.
+
+    Layers we added read the encoder's output but never change the text, so they are left out.
+    """
+    if model.arch.positions != "abs":
+        return None
+    from whisper.model import ModelDimensions, Whisper
+    added = tuple(f"{name}." for name in ADDED_LAYERS)
+    twin = Whisper(ModelDimensions(**asdict(model.dims)))
+    twin.load_state_dict({k: v for k, v in model.state_dict().items() if not k.startswith(added)})
+    return twin.to(next(model.parameters()).device).eval()
+
+
 def openai_long(reference, audio: np.ndarray) -> str:
     """OpenAI's own way to read long audio: a 30 s window that moves along (greedy, no retries)."""
     fp16 = next(reference.parameters()).device.type == "cuda"
@@ -246,13 +261,9 @@ def main(argv=None):
             label += "'"
         model = load_whisper(path, device=device)
         model.encoder.use_fast_attention()  # same output, faster on long clips
-        reference = None
-        if model.arch == ArchOptions():  # still OpenAI's exact layers
-            import whisper
-            reference = whisper.load_model(str(path), device=device)
         print(f"evaluating {label} ...", flush=True)
         transcripts[label], speeds[label] = evaluate_model(model, tok, conds, lengths, a.short_mode == "variable",
-                                                           device, reference, is_baseline=label == "baseline")
+                                                           device, openai_twin(model), is_baseline=label == "baseline")
     results = {}
     for title, normalizer in (("WER, our normaliser", normalize), ("WER, OpenAI normaliser", openai_normalizer())):
         results[title] = {label: {row: round(word_error_rate(pairs, normalizer), 2) for row, pairs in rows.items()}

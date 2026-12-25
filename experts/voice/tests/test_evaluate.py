@@ -3,7 +3,9 @@
 import numpy as np
 import pytest
 import soundfile as sf
+import torch
 
+from scribelake_voice.model.whisper import ArchOptions, ModelDimensions, Whisper
 from scribelake_voice.train import evaluate
 from scribelake_voice.train.data import SAMPLE_RATE, LibriSpeech
 
@@ -88,3 +90,20 @@ def test_which_model_gets_which_rows(speech, monkeypatch):
     assert speed is not None and True in fed and False in fed
     table = evaluate.format_table({"baseline": {k: 1 for k in base}, "D": {k: 2 for k in changed}}, "WER")
     assert table.count("\n") == len(base) and "-" in table.splitlines()[-1]
+
+
+def test_openai_twin_is_the_same_model_without_our_layers():
+    def tiny(**options):
+        torch.manual_seed(0)
+        model = Whisper(ModelDimensions(80, 1500, 32, 2, 1, 51864, 448, 32, 2, 1), ArchOptions(**options)).eval()
+        torch.nn.init.normal_(model.decoder.positional_embedding)
+        return model
+
+    mel, tokens = torch.randn(1, 80, 3000), torch.tensor([[1, 2, 3]])
+    for options in ({}, {"ctc_head": True, "tag_head": True}):
+        model = tiny(**options)
+        twin = evaluate.openai_twin(model)
+        assert type(twin).__module__ == "whisper.model"
+        with torch.no_grad():
+            assert torch.allclose(twin(mel, tokens), model(mel, tokens), atol=1e-5)
+    assert evaluate.openai_twin(tiny(positions="rope", rope_mix=0.5)) is None
