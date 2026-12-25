@@ -213,13 +213,15 @@ def word_timestamps(
 
     mel: [n_mels, 3000] (one padded 30 s window). text_tokens: the written
     tokens only (no start-of-transcript prefix, no end token). num_frames:
-    number of real (unpadded) mel frames, so padding is ignored.
+    number of real (unpadded) mel frames, so padding is ignored. The model and
+    mel may be on the GPU, as long as both are on the same device.
     """
     if len(text_tokens) == 0:
         return []
     n_sot = len(tokenizer.sot_sequence)
     tokens = torch.tensor(
-        [*tokenizer.sot_sequence, tokenizer.no_timestamps, *text_tokens, tokenizer.eot]
+        [*tokenizer.sot_sequence, tokenizer.no_timestamps, *text_tokens, tokenizer.eot],
+        device=mel.device,
     )
 
     # Hooks capture each cross-attention's pre-softmax scores [heads, tokens, 1500].
@@ -238,7 +240,7 @@ def word_timestamps(
             h.remove()
 
     # Probability the model gave each written token (a confidence per word).
-    probs = logits[n_sot:, : tokenizer.eot].softmax(dim=-1)
+    probs = logits[n_sot:, : tokenizer.eot].softmax(dim=-1).cpu()
     text_probs = probs[np.arange(len(text_tokens)), text_tokens].tolist()
 
     # [selected heads, tokens, frames]
@@ -251,7 +253,7 @@ def word_timestamps(
     weights = median_filter(weights, medfilt_width)
     matrix = weights.mean(dim=0)[n_sot:-1]  # rows = written tokens only
 
-    text_idx, time_idx = dtw((-matrix).double().numpy())
+    text_idx, time_idx = dtw((-matrix).double().cpu().numpy())
 
     words, word_tokens = split_into_words(tokenizer, list(text_tokens) + [tokenizer.eot])
     if len(word_tokens) <= 1:

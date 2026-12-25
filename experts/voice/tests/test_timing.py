@@ -95,3 +95,17 @@ def test_end_to_end_matches_reference(ctx):
     assert all(w.end >= w.start for w in mine)
     assert mine[-1].end <= duration + 0.5
     assert mine[0].start < 0.5
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs an NVIDIA GPU")
+def test_gpu_gives_the_same_word_times_as_cpu(ctx):
+    ours, _, tok, mel, num_frames, text_tokens, _ = ctx
+    on_cpu = timing.word_timestamps(ours, tok, mel, text_tokens, num_frames)
+    try:
+        on_gpu = timing.word_timestamps(ours.cuda(), tok, mel.cuda(), text_tokens, num_frames)
+    finally:
+        ours.cpu()
+    assert [w.word for w in on_gpu] == [w.word for w in on_cpu]
+    for a, b in zip(on_gpu, on_cpu):
+        assert abs(a.start - b.start) <= 0.02 and abs(a.end - b.end) <= 0.02
+        assert abs(a.probability - b.probability) < 1e-2
