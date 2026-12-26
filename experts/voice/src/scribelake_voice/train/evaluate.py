@@ -27,6 +27,13 @@ Long audio, for contrast:
   window along the audio (greedy, no retries). This is the fair number to beat on
   long audio. Every model that writes text with OpenAI's exact layers gets it, so an
   improvement from fine-tuning alone is not mistaken for one from reading in one pass.
+  It needs the model's time marks, and our fine-tuning does not train those: after it
+  a model often repeats itself there;
+  "in 30s pieces" (every model): cut every 30 s, also in the middle of a word, each
+  piece read on its own, without time marks. base.en is worse at this than with its marks.
+So the number to beat is base.en in "OpenAI long method", and our result is the ONE pass
+row. The pieces row shows what the same model does without long passes: the difference
+between those two rows is what reading in one pass adds.
 The baseline (plain base.en) is always the first column.
 Speed = seconds of computing per minute of audio, one long clip at a time.
 Every transcript is saved as written, so it can be read by hand or scored again.
@@ -150,6 +157,13 @@ def decode_many(model, tok, audios: List[np.ndarray], variable: bool, device: st
     return texts
 
 
+def read_in_pieces(model, tok, audios: List[np.ndarray], device: str) -> List[str]:
+    """Long clips -> texts, read as separate 30 s pieces (the last one padded) and joined."""
+    pieces = [[a[k : k + N_SAMPLES] for k in range(0, len(a), N_SAMPLES)] for a in audios]
+    texts = iter(decode_many(model, tok, [p for clip in pieces for p in clip], False, device))
+    return [" ".join(next(texts) for _ in clip) for clip in pieces]
+
+
 def openai_twin(model):
     """The same weights in OpenAI's own model. None with rotary positions, which it does not have.
 
@@ -211,6 +225,9 @@ def evaluate_model(model, tok, conds, lengths, short_variable: bool, device: str
         add(name, ours(True), items)
     if is_baseline and conds["long ~45s"]:
         add("long ~45s, 30s window", ours(False), conds["long ~45s"])
+    for name, items in long_rows.items():
+        if items and len(items[0][0]) > N_SAMPLES:
+            add(f"{name}, in 30s pieces", lambda audios: read_in_pieces(model, tok, audios, device), items)
     if reference is not None:
         for name, items in long_rows.items():
             if items and len(items[0][0]) > N_SAMPLES:

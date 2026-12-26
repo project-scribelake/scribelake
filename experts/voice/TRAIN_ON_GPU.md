@@ -132,7 +132,7 @@ To choose settings, use `dev-clean`, `data/music-val` and `data/noise-val` inste
 The original `base.en` is added automatically as the first column ("baseline"). Columns are labelled by the checkpoint's folder name. Two things to know when reading the table:
 
 - **Short clips:** compare each model in the way it was trained. `base.en` and A expect clips padded to 30 s; without padding `base.en` often repeats itself.
-- **Long clips:** the row "OpenAI long method" is the fair number to beat. It moves a 30 s window along the audio, as OpenAI's own package does.
+- **Long clips:** the fair number to beat is `base.en` in the row "OpenAI long method". It moves a 30 s window along the audio, as OpenAI's own package does. Our result is the row that reads the clip in one pass ("length 60s"). "In 30s pieces" shows what the same model does without long passes, so the difference between those two rows is what reading in one pass adds. Ignore "OpenAI long method" for the fine-tuned models: it needs time marks, which we do not train, so they often repeat themselves there.
 
 Add `--short-mode variable` for a second table where the noisy short clips are also read at their real length. All transcripts are saved next to the scores.
 

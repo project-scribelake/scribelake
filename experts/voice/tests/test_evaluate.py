@@ -84,12 +84,28 @@ def test_which_model_gets_which_rows(speech, monkeypatch):
     # Short clips: both ways, for every model.
     assert {"length 5s", "length 5s, padded to 30s", "length 15s, padded to 30s", "length 90s"} <= set(changed)
     assert "length 30s, padded to 30s" not in changed  # the same thing
+    assert {f"{n}, in 30s pieces" for n in ("long ~45s", "length 60s", "length 90s")} <= set(changed)
+    assert "length 30s, in 30s pieces" not in changed
     assert set(ours) - set(changed) == {f"{n}, OpenAI long method" for n in ("long ~45s", "length 60s", "length 90s")}
     assert set(base) - set(ours) == {"long ~45s, 30s window"}
     assert base["length 90s"][0][1] == "Hello world"  # kept as written
     assert speed is not None and True in fed and False in fed
     table = evaluate.format_table({"baseline": {k: 1 for k in base}, "D": {k: 2 for k in changed}}, "WER")
     assert table.count("\n") == len(base) and "-" in table.splitlines()[-1]
+
+
+def test_long_clips_are_read_piece_by_piece(monkeypatch):
+    fed = []
+
+    def fake(model, tok, audios, variable, device):
+        fed.extend((len(a), variable) for a in audios)
+        return [str(int(a[0])) for a in audios]  # which piece this is
+
+    monkeypatch.setattr(evaluate, "decode_many", fake)
+    half = 30 * SAMPLE_RATE
+    long, short = np.repeat([1.0, 2.0, 3.0], half)[: 2 * half + 5], np.full(half + 1, 4.0)
+    assert evaluate.read_in_pieces(None, None, [long, short], "cpu") == ["1 2 3", "4 4"]
+    assert fed == [(half, False), (half, False), (5, False), (half, False), (1, False)]
 
 
 def test_openai_twin_is_the_same_model_without_our_layers():
