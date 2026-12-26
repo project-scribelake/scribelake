@@ -257,7 +257,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-steps", type=int, default=1000)
     p.add_argument("--batch-size", type=int, default=8)
     p.add_argument("--grad-accum", type=int, default=1)
-    p.add_argument("--freeze-encoder-layers", type=int, default=0)
+    p.add_argument("--freeze-encoder-layers", type=int, default=0,
+                   help="freeze the first N encoder layers and the convolutions before them (0 = nothing)")
     p.add_argument("--ctc-weight", type=float, default=0.0, help="add a CTC head with this loss weight (0 = no head)")
     p.add_argument("--ctc-lr", type=float, default=3e-3, help="learning rate of the CTC head, which starts untrained")
     p.add_argument("--tag-weight", type=float, default=0.0,

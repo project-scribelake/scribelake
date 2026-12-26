@@ -101,12 +101,14 @@ class AudioEncoder(nn.Module):
             block.attn.use_sdpa = on
 
     def freeze_layers(self, upto: int) -> None:
-        """Stop gradients for conv1, conv2 and blocks[:upto].
+        """Stop gradients for conv1, conv2 and blocks[:upto]. 0 = freeze nothing.
 
         Early layers learn generic acoustic features that barely change when
         fine-tuning, so they need no gradient, and (with everything frozen
         below) their outputs can be computed once and cached.
         """
+        if upto <= 0:
+            return
         for module in (self.conv1, self.conv2, *self.blocks[:upto]):
             for p in module.parameters():
                 p.requires_grad = False

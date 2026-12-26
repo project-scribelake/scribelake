@@ -267,6 +267,16 @@ def test_validation_on_training_sounds_gives_one_warning(fake_librispeech, tmp_p
     assert len(warnings) == (missing is not None) and all(missing in line for line in warnings)
 
 
+@pytest.mark.parametrize("layers, frozen", [("0", ()), ("1", ("encoder.conv1.", "encoder.conv2.", "encoder.blocks.0."))])
+def test_only_the_layers_asked_for_stay_unchanged(fake_librispeech, tmp_path, layers, frozen):
+    small_run(tmp_path / "base.pt", fake_librispeech.root, tmp_path / "run", "--freeze-encoder-layers", layers,
+              "--lr", "1e-3")
+    start, end = (load_whisper(p).state_dict() for p in (tmp_path / "base.pt", tmp_path / "run" / "model.pt"))
+    same = {k for k in start if torch.equal(start[k], end[k])}
+    fixed = "encoder.positional_embedding"  # a formula, never trained
+    assert same == {fixed} | {k for k in start if frozen and k.startswith(frozen)}
+
+
 def test_ctc_head_trains_and_both_losses_are_logged(fake_librispeech, tmp_path):
     m = small_run(tmp_path / "base.pt", fake_librispeech.root, tmp_path / "E", "--ctc-weight", "0.3")
     for row in m["train"] + m["val"]:

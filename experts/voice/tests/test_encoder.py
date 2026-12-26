@@ -66,6 +66,12 @@ def test_freeze_layers():
     assert all(p.requires_grad for p in m.ln_post.parameters())
 
 
+def test_freezing_zero_layers_freezes_nothing():
+    m = AudioEncoder(*DIMS)
+    m.freeze_layers(0)
+    assert all(p.requires_grad for p in m.parameters())
+
+
 def test_end_to_end_tone(ours, ref):
     sr = 16000
     t = np.arange(sr * 3) / sr
