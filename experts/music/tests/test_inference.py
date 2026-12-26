@@ -57,7 +57,7 @@ class StandIn(torch.nn.Module):
 
     def forward(self, audio):
         assert audio.dtype == torch.float32 and audio.shape[1] == 320_000
-        assert torch.is_inference_mode_enabled()
+        assert torch.is_inference_mode_enabled() and not torch.backends.cudnn.allow_tf32
         if len(audio) > self.fits:
             raise torch.OutOfMemoryError("stand-in")
         self.batches.append(len(audio))
@@ -207,6 +207,18 @@ def test_a_full_gpu_gets_smaller_batches(network, tmp_path):
     network.fits = 0
     with pytest.raises(RuntimeError, match="too little free memory"):
         predict(path)
+
+
+def test_the_precision_of_other_models_stays_as_it_was(network, tmp_path):
+    """The stand-in checks that the GPU's rounding is off while it runs. It is a setting of the whole program."""
+    path = recording(tmp_path / "a.wav", ("music_only", 2))
+    assert torch.backends.cudnn.allow_tf32  # PyTorch's default
+    predict(path)
+    assert torch.backends.cudnn.allow_tf32
+    network.fits = 0
+    with pytest.raises(RuntimeError):
+        predict(path)
+    assert torch.backends.cudnn.allow_tf32
 
 
 # --------------------------------------------------------------- decisions to segments
@@ -647,11 +659,12 @@ def test_the_gpu_gives_the_same_answer(long_answer, long_recording):
     torch.cuda.reset_peak_memory_stats()
     predictor = MusicSpeechPredictor(CHECKPOINT)
     assert predictor.device.type == "cuda" and next(predictor.model.parameters()).is_cuda
-    result = predictor.predict(long_recording, include_steps=True)
-    assert found(result) == found(long_answer)
-    for name in ("music_probability", "speech_probability"):
-        np.testing.assert_allclose([s[name] for s in result["steps"]], [s[name] for s in long_answer["steps"]],
-                                   rtol=0, atol=0.05)
+    for predictor.batch_size in (8, 3):
+        result = predictor.predict(long_recording, include_steps=True)
+        assert found(result) == found(long_answer)
+        for name in ("music_probability", "speech_probability"):
+            np.testing.assert_allclose([s[name] for s in result["steps"]], [s[name] for s in long_answer["steps"]],
+                                       rtol=0, atol=2e-4)  # they are rounded to 4 digits
     assert torch.cuda.max_memory_allocated() < 4e9  # it has to fit on a card with 6 GB, next to the screen
 
 

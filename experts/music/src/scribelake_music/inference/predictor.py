@@ -14,9 +14,10 @@ is or who owns it.
 from __future__ import annotations
 
 import itertools
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
-from typing import Optional, Union
+from typing import Iterator, Optional, Union
 
 import numpy as np
 import torch
@@ -26,6 +27,22 @@ from ..model.mel import HOP_LENGTH, SAMPLE_RATE
 from .audio_preprocessor import STEPS, WINDOW, load_32k, windows
 from .model_loader import OUTPUTS, find_checkpoint, load_model
 from .postprocessor import MIN_DURATION, Decisions, to_result
+
+
+@contextmanager
+def _exact_convolutions() -> Iterator[None]:
+    """Full float32 precision on the GPU, then PyTorch's setting as it was before.
+
+    By default PyTorch rounds convolutions on newer GPUs (TF32). That moves a score by
+    up to 0.08, depending on the batch size. Without it, all batch sizes and the CPU
+    agree to 0.00001.
+    """
+    before = torch.backends.cudnn.allow_tf32
+    torch.backends.cudnn.allow_tf32 = False
+    try:
+        yield
+    finally:
+        torch.backends.cudnn.allow_tf32 = before
 
 
 class MusicSpeechPredictor:
@@ -73,8 +90,7 @@ class MusicSpeechPredictor:
     def _score(self, audio: np.ndarray) -> np.ndarray:
         """[n, 320000] -> probabilities [n, 31, 2]."""
         try:
-            # Full precision, like the scores that the thresholds were chosen on.
-            with torch.inference_mode(), torch.autocast(self.device.type, enabled=False):
+            with torch.inference_mode(), torch.autocast(self.device.type, enabled=False), _exact_convolutions():
                 frames = self.model(torch.from_numpy(audio).to(self.device))["framewise_output"].cpu().numpy()
         except torch.OutOfMemoryError as e:
             if len(audio) == 1:

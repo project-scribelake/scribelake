@@ -209,7 +209,7 @@ def windows(pieces: Iterable[np.ndarray]) -> Iterator[Window]:
     Only a recording shorter than 10 s has to be made longer. It is mirrored, as
     the network's own spectrogram does at its edges. Silence would be easier, but
     the model never heard silence start in the middle of a clip: on 1 s validation
-    clips that cost 8 points of music F1, and mirroring none.
+    clips that costs 7 points of music F1, and mirroring 2.
     """
     audio, start, filled = np.empty(0, np.float32), 0, 0  # `audio` begins at sample `start`
     for piece in pieces:
