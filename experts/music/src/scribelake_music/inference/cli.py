@@ -41,7 +41,10 @@ def main(argv: Optional[List[str]] = None) -> None:
     except (OSError, ValueError, RuntimeError) as e:  # a wrong file, setting or device, not a bug: no traceback
         print(f"error: {e}", file=sys.stderr)
         raise SystemExit(1) from e
-    print(f"wrote {a.out}" if a.out else text)
+    if a.out:
+        print(f"wrote {a.out}", file=sys.stderr)  # stdout is for JSON, and cannot print every file name
+    else:
+        print(text)
 
 
 if __name__ == "__main__":

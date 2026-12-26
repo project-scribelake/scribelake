@@ -10,11 +10,13 @@ the pipeline works, not how good the model is (that is in runs/ft1_test.json).
 """
 
 import ast
+import io
 import json
 import math
 import os
 import shutil
 import subprocess
+import sys
 import tracemalloc
 from pathlib import Path
 
@@ -309,11 +311,21 @@ def test_command_line(network, tmp_path, capsys):
     assert json.loads(capsys.readouterr().out) == MusicSpeechPredictor().predict(path, include_steps=True)
     cli.main([str(path), "--out", str(out), "--batch-size", "1", "--speech-threshold", "0.7", "--min-duration", "0"])
     assert json.loads(out.read_text("utf-8")) == predict(path, speech_threshold=0.7)
-    assert "a.json" in capsys.readouterr().out
+    said = capsys.readouterr()
+    assert said.out == "" and "a.json" in said.err
     with pytest.raises(SystemExit) as stop:
         cli.main([str(tmp_path / "nothing.wav")])
     said = capsys.readouterr()
     assert stop.value.code == 1 and said.out == "" and said.err.startswith("error: audio file not found")
+
+
+def test_command_line_with_a_hindi_file_name(network, tmp_path, monkeypatch):
+    """When output goes to a file or to another program, Windows gives it an encoding without these letters."""
+    for name, errors in (("stdout", "strict"), ("stderr", "backslashreplace")):
+        monkeypatch.setattr(sys, name, io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors=errors))
+    path, out = recording(tmp_path / "गाना.wav", ("music_only", 2)), tmp_path / "गाना.json"
+    cli.main([str(path), "--out", str(out)])
+    assert json.loads(out.read_text("utf-8")) == predict(path)
 
 
 # ------------------------------------------------------------------------ reading audio
