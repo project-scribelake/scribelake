@@ -10,7 +10,7 @@ any error with its full message.
 ```powershell
 git pull
 .\.venv\Scripts\python -m pip install -e ".[dev,reference]"
-.\.venv\Scripts\python -m pytest -q      # expected: 297 passed
+.\.venv\Scripts\python -m pytest -q      # expected: 373 passed, 16 skipped (they need a trained model)
 ```
 
 ## 1. Data (once)

@@ -68,6 +68,8 @@ free replacement**.
 **Live stream:** run blocks 1 to 4 on each chunk and warn the streamer at once.
 (How we take in the stream is decided later.)
 
+Block 1 already runs on any audio or video file: see [INFERENCE.md](INFERENCE.md).
+
 ## The blocks, simply
 
 | # | Block | Starting point (open source) | Our own work |
@@ -156,6 +158,7 @@ experts/music/
   src/scribelake_music/
     model/                      # PANNs CNN14 rebuilt layer by layer
     train/                      # fine-tuning and evaluation
+    inference/                  # block 1 on any file: music and speech with times
     match/                      # fingerprints, FREE list, AcoustID
     risk.py                     # risk label rules
   tests/
