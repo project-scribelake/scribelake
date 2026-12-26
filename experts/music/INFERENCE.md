@@ -20,8 +20,9 @@ nobody talks or sings:
 | the songs without singing, plus background noise 10-25 dB below them | 99.6% | 1.6% |
 | the songs without singing, original PANNs model | 100.0% | 0.7% |
 
-The reason is the training data. Clips without speech always had audible background noise, and
-clips with speech had almost none. So the model learned "clean background = speech". It also
+The reason is the training data. Clips without speech always had a steady background noise that is
+easy to hear, 10-25 dB below the sound. In clips with speech it was almost silent, 40-55 dB below, and
+only 3 in 10 of them got extra noise. So the model learned "clean background = speech". It also
 works the other way round: with steady noise 10-25 dB below the voice, the model finds 90.5% of the
 speech instead of 98.2%, and 86.1% instead of 98.6% when music plays as well. The speech F1 of 97.8 on
 our test clips does not show the problem, because it leaves out the moments with music and no speech.
