@@ -124,8 +124,9 @@ The real answer for a 10 s validation clip, in which music plays from 4.4 to 9.1
 6. **Join**: gaps and then sounds under 0.5 s are ignored, except at the start and end of the file.
    Neighbours with the same condition become one segment.
 
-**How exact are the times?** The model decides in steps of 0.32 s. On the validation clips, 94.2% of the
-music starts and 93.5% of the ends are within 0.5 s of the truth, without a shift to one side.
+**How exact are the times?** The model decides in steps of 0.32 s. On the validation clips it finds 394 of
+400 music parts. 94.2% of their starts and 93.5% of their ends are within 0.5 s of the truth, without a
+shift to one side.
 
 ## Speed and memory
 
