@@ -45,6 +45,7 @@ def greedy_decode(
     without_timestamps: bool = True,
     max_new_tokens: Optional[int] = None,
     use_cache: bool = True,
+    allow_silence: bool = False,
 ) -> List[int]:
     """Decode one 30 s log-mel [1, n_mels, 3000] into a list of token ids.
 
@@ -54,8 +55,11 @@ def greedy_decode(
     With use_cache=True (default) the decoder keeps the keys/values of tokens
     already processed and is fed only the newest token each step; the output is
     identical to use_cache=False, just much faster.
+
+    With allow_silence=True the model may end at the very first step, so audio
+    without speech can give an empty text. OpenAI's rule (the default) forbids it.
     """
-    return greedy_decode_batch(model, mel, tokenizer, without_timestamps, max_new_tokens, use_cache)[0]
+    return greedy_decode_batch(model, mel, tokenizer, without_timestamps, max_new_tokens, use_cache, allow_silence)[0]
 
 
 @torch.no_grad()
@@ -66,6 +70,7 @@ def greedy_decode_batch(
     without_timestamps: bool = True,
     max_new_tokens: Optional[int] = None,
     use_cache: bool = True,
+    allow_silence: bool = False,
 ) -> List[List[int]]:
     """greedy_decode for several clips of the same length at once: [batch, n_mels, frames].
 
@@ -89,7 +94,8 @@ def greedy_decode_batch(
     # 3. Rules that forbid some tokens (see suppressed_tokens).
     banned = suppressed_tokens(tokenizer)
     # At the very first step the model must not end immediately or write only a space.
-    banned_first = torch.tensor(banned + tokenizer.encode(" ") + [tokenizer.eot], device=mel.device)
+    end = [] if allow_silence else [tokenizer.eot]
+    banned_first = torch.tensor(banned + tokenizer.encode(" ") + end, device=mel.device)
     banned = torch.tensor(banned, device=mel.device)
 
     # The decoder can look at 448 tokens; half of that is the budget for new text.

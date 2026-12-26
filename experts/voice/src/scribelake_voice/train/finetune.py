@@ -36,6 +36,7 @@ import torch
 import torch.nn.functional as F
 
 from scribelake_voice.model.ctc import char_log_probs, ctc_loss
+from scribelake_voice.model.heads import tag_labels, tag_logits, tag_loss
 from scribelake_voice.model.mel import log_mel_spectrogram
 from scribelake_voice.model.rotary import ramp_mix
 from scribelake_voice.model.tokenizer import get_tokenizer
@@ -46,6 +47,7 @@ from scribelake_voice.train.data import (
 from scribelake_voice.train.speed import use_full_speed
 
 IGNORE = -100
+SILENT_TEXT_WEIGHT = 0.1  # for the text loss of a batch in which nobody speaks
 ROOT = Path(__file__).resolve().parents[3]  # experts/voice
 
 
@@ -56,6 +58,7 @@ class TrainBatch(NamedTuple):
     inputs: torch.Tensor  # decoder tokens [batch, length]
     targets: torch.Tensor  # the next token at every position, -100 = not scored
     texts: List[str]  # for the CTC loss
+    tags: Optional[torch.Tensor] = None  # speech/music/noise per 20 ms [batch, frames, 3], only with a tag head
 
     def to(self, device: str) -> "TrainBatch":
         return TrainBatch(*(x.to(device) if isinstance(x, torch.Tensor) else x for x in self))
@@ -68,12 +71,13 @@ def build_labels(tokenizer, texts: List[str], n_ctx: int = 448) -> Tuple[torch.T
     inputs = sequence[:-1], targets = sequence[1:] (predict the next token).
     Targets for the prompt part are -100 (ignored by the loss). Sequences are
     cut to the decoder's context (n_ctx tokens) and padded: inputs with eot,
-    targets with -100.
+    targets with -100. An empty text has only eot as its target: write nothing.
     """
     prompt = list(tokenizer.sot_sequence_including_notimestamps)
     seqs = []
     for t in texts:
-        ids = prompt + tokenizer.encode(" " + t.strip()) + [tokenizer.eot]
+        words = tokenizer.encode(" " + t.strip()) if t.strip() else []
+        ids = prompt + words + [tokenizer.eot]
         seqs.append(ids[: n_ctx + 1])
     width = max(len(s) for s in seqs) - 1
     inputs = torch.full((len(seqs), width), tokenizer.eot, dtype=torch.long)
@@ -87,24 +91,39 @@ def build_labels(tokenizer, texts: List[str], n_ctx: int = 448) -> Tuple[torch.T
 
 def compute_loss(model: Whisper, mel: torch.Tensor, inputs: torch.Tensor, targets: torch.Tensor,
                  features: Optional[torch.Tensor] = None) -> torch.Tensor:
-    """The decoder's loss. Pass `features` if the encoder has already run on `mel`."""
+    """The decoder's loss. Pass `features` if the encoder has already run on `mel`.
+
+    It is an average per token. If no clip in the batch has any text, that is an average
+    over nothing but end tokens, and one of them would pull as hard as a whole clip of
+    speech in another batch. SILENT_TEXT_WEIGHT turns that down.
+    """
     logits = model(mel, inputs) if features is None else model.logits(inputs, features)
-    return F.cross_entropy(logits.float().reshape(-1, logits.shape[-1]), targets.reshape(-1), ignore_index=IGNORE)
+    loss = F.cross_entropy(logits.float().reshape(-1, logits.shape[-1]), targets.reshape(-1), ignore_index=IGNORE)
+    if (targets != IGNORE).sum() == len(targets):  # one target per clip: the end token
+        loss = SILENT_TEXT_WEIGHT * loss
+    return loss
 
 
-def compute_losses(model: Whisper, batch: TrainBatch, ctc_weight: float = 0.0) -> Dict[str, torch.Tensor]:
+def compute_losses(model: Whisper, batch: TrainBatch, ctc_weight: float = 0.0,
+                   tag_weight: float = 0.0) -> Dict[str, torch.Tensor]:
     """{"loss": what we train on}, plus its parts when there is more than one.
 
-    With a CTC weight: loss = text_loss + weight * ctc_loss. Both read the same
-    encoder output, so the encoder runs once. To compare with a run without the CTC
-    head, compare this run's text_loss with that run's loss.
+    With a weight: loss = text_loss + ctc_weight * ctc_loss + tag_weight * tag_loss. All
+    read the same encoder output, so the encoder runs once. To compare with a run without
+    added heads on the same clips, compare this run's text_loss with that run's loss.
     """
-    if not ctc_weight:
+    if not (ctc_weight or tag_weight):
         return {"loss": compute_loss(model, batch.mel, batch.inputs, batch.targets)}
     features = model.encoder(batch.mel)
-    text = compute_loss(model, batch.mel, batch.inputs, batch.targets, features)
-    ctc = ctc_loss(char_log_probs(model.ctc_head, features), batch.texts)
-    return {"loss": text + ctc_weight * ctc, "text_loss": text, "ctc_loss": ctc}
+    parts = {"text_loss": compute_loss(model, batch.mel, batch.inputs, batch.targets, features)}
+    loss = parts["text_loss"]
+    if ctc_weight:
+        parts["ctc_loss"] = ctc_loss(char_log_probs(model.ctc_head, features), batch.texts)
+        loss = loss + ctc_weight * parts["ctc_loss"]
+    if tag_weight:
+        parts["tag_loss"] = tag_loss(tag_logits(model, features), batch.tags)
+        loss = loss + tag_weight * parts["tag_loss"]
+    return {"loss": loss, **parts}
 
 
 def show(parts: Dict[str, float]) -> str:
@@ -113,7 +132,10 @@ def show(parts: Dict[str, float]) -> str:
 
 def batch_to_tensors(batch, tokenizer, model: Whisper) -> TrainBatch:
     mel = torch.stack([log_mel_spectrogram(a, n_mels=model.dims.n_mels) for a in batch.audio])
-    return TrainBatch(mel, *build_labels(tokenizer, batch.texts, model.dims.n_text_ctx), batch.texts)
+    tags = None
+    if model.tag_head is not None:  # one label per encoder frame = two spectrogram steps
+        tags = tag_labels(batch.speech, batch.music, batch.noise, (mel.shape[-1] + 1) // 2)
+    return TrainBatch(mel, *build_labels(tokenizer, batch.texts, model.dims.n_text_ctx), batch.texts, tags)
 
 
 def prepare_ahead(prepare: Callable, first: int, last: int, ahead: int) -> Iterator:
@@ -205,13 +227,14 @@ def lr_at(step: int, max_steps: int, warmup: int, base_lr: float) -> float:
 
 
 @torch.no_grad()
-def validate(model, batches: list, device: str, amp_ctx, ctc_weight: float = 0.0) -> Dict[str, float]:
+def validate(model, batches: list, device: str, amp_ctx, ctc_weight: float = 0.0,
+             tag_weight: float = 0.0) -> Dict[str, float]:
     model.eval()
     totals = {"loss": 0.0}
     for batch in batches:
         batch = batch.to(device)
         with amp_ctx():
-            for name, part in compute_losses(model, batch, ctc_weight).items():
+            for name, part in compute_losses(model, batch, ctc_weight, tag_weight).items():
                 totals[name] = totals.get(name, 0.0) + part.item()
     model.train()
     return {name: total / max(len(batches), 1) for name, total in totals.items()}
@@ -237,6 +260,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--freeze-encoder-layers", type=int, default=0)
     p.add_argument("--ctc-weight", type=float, default=0.0, help="add a CTC head with this loss weight (0 = no head)")
     p.add_argument("--ctc-lr", type=float, default=3e-3, help="learning rate of the CTC head, which starts untrained")
+    p.add_argument("--tag-weight", type=float, default=0.0,
+                   help="add a speech/music/noise tag head with this loss weight (0 = no head)")
+    p.add_argument("--tag-lr", type=float, default=1e-3, help="learning rate of the tag head, which starts untrained")
     p.add_argument("--length-mode", default="fixed30", choices=["fixed30", "variable"])
     p.add_argument("--length-range", type=float, nargs=2, default=(2.0, 60.0), metavar=("MIN_S", "MAX_S"))
     p.add_argument("--positions", default="abs", choices=["abs", "rope"],
@@ -247,6 +273,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--music-prob", type=float, default=0.5)
     p.add_argument("--clean-prob", type=float, default=0.2)
     p.add_argument("--snr-range", type=float, nargs=2, default=(-5.0, 20.0), metavar=("MIN_DB", "MAX_DB"))
+    p.add_argument("--partial-background", action="store_true", help="music/noise under a random part of a clip")
+    p.add_argument("--background-only-prob", type=float, default=0.0,
+                   help="share of clips without speech, half music and half noise")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--resume", action="store_true", help="continue a stopped run in --out")
     p.add_argument("--eval-every", type=int, default=100, help="validate and save every N steps")
@@ -267,6 +296,8 @@ def main(argv=None) -> dict:
 
     model = load_whisper(a.base, device="cpu")
     added_lr = {"ctc_head": a.ctc_lr} if a.ctc_weight else {}  # added layers this run trains
+    if a.tag_weight:
+        added_lr["tag_head"] = a.tag_lr
     for name in added_lr:
         if getattr(model, name) is None:  # one that --base already has goes on from there
             model.add_layer(name, a.seed)
@@ -287,9 +318,14 @@ def main(argv=None) -> dict:
             music_dir=SoundFolder(music_dir) if music_dir else None,
         )
         cfg = BatchConfig(a.batch_size, a.clean_prob, a.noise_prob, a.music_prob, tuple(a.snr_range),
-                          a.length_mode, tuple(a.length_range))
+                          a.length_mode, tuple(a.length_range), a.partial_background, a.background_only_prob)
         return BatchBuilder(ds, cfg, src, seed)
 
+    missing = [f"--val-{kind}-dir" for kind in ("music", "noise")
+               if getattr(a, f"{kind}_dir") and not getattr(a, f"val_{kind}_dir")]
+    if a.val_root and missing:
+        print(f"WARNING: no {' and '.join(missing)}, so validation uses the training sounds and its loss may look "
+              "too good", flush=True)
     train_b = make_builder(a.train_root, a.seed, a.music_dir, a.noise_dir)
     val_b = make_builder(a.val_root, a.seed + 1, a.val_music_dir or a.music_dir,
                          a.val_noise_dir or a.noise_dir) if a.val_root else None
@@ -341,7 +377,7 @@ def main(argv=None) -> dict:
     # The same validation clips every time, so prepare them once.
     val_set = [batch_to_tensors(val_b.build(10_000_000 + i), tok, model) for i in range(a.val_batches)] if val_b else []
     if val_b is not None and progress["step"] == 0:
-        first_val = validate(model, val_set, device, amp_ctx, a.ctc_weight)
+        first_val = validate(model, val_set, device, amp_ctx, a.ctc_weight, a.tag_weight)
         metrics["val"].append({"step": 0, **first_val})
         print(f"step 0  val_{show(first_val)}", flush=True)
 
@@ -356,7 +392,7 @@ def main(argv=None) -> dict:
             batch = next(batches).to(device)
             progress["data_seconds"] += time.time() - t_data
             with amp_ctx():
-                parts = compute_losses(model, batch, a.ctc_weight)
+                parts = compute_losses(model, batch, a.ctc_weight, a.tag_weight)
             scaler.scale(parts["loss"] / a.grad_accum).backward()
             for name, part in parts.items():
                 value = part.item()
@@ -381,7 +417,7 @@ def main(argv=None) -> dict:
             progress.update({f"{name}_sum": 0.0 for name in parts}, loss_n=0)
         if done % a.eval_every == 0 or last:
             if val_b is not None:
-                v = validate(model, val_set, device, amp_ctx, a.ctc_weight)
+                v = validate(model, val_set, device, amp_ctx, a.ctc_weight, a.tag_weight)
                 metrics["val"].append({"step": done, **v})
                 print(f"step {done}  val_{show(v)}", flush=True)
             save_checkpoint(model, ckpt_path, {**meta, "step": done})  # step < max_steps: not finished

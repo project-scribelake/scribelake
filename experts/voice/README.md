@@ -29,7 +29,7 @@ python -c "import whisper; whisper.load_model('base.en', device='cpu', download_
 python -m pytest -q
 ```
 
-159 tests pass at the moment. Tests that need the weights, the sample clip or an NVIDIA GPU are skipped if those are missing.
+323 tests pass at the moment. Tests that need the weights, the sample clip or an NVIDIA GPU are skipped if those are missing.
 
 One parity test compares with OpenAI's model to 1e-4 and depends on rounding. On an i7-13700H it misses that limit by a little when PyTorch uses all CPU threads, so set `OMP_NUM_THREADS=4` first (PowerShell: `$env:OMP_NUM_THREADS = 4`).
 
@@ -80,11 +80,13 @@ src/scribelake_voice/
     kvcache.py      key/value cache for faster decoding
     timing.py       word timestamps (cross-attention + DTW)
     ctc.py          word times from the CTC head: training loss and aligner (off by default)
+    heads.py        tag head (speech, music, noise per 20 ms) and confidence head (is this word right?)
   train/
     data.py         LibriSpeech reader, music/noise mixing, variable-length batches
     finetune.py     fine-tuning script
     evaluate.py     WER table: baseline vs fine-tuned checkpoints
     evaluate_timing.py  word time errors: attention vs CTC head, against LibriSpeech alignments
+    confidence.py   second stage: trains and scores the confidence head, counts words invented without speech
     speed.py        stops Windows from slowing down long runs
 scripts/download_librispeech.py   downloads LibriSpeech subsets
 TRAIN_ON_GPU.md                   step-by-step sheet for the GPU training runs
@@ -101,6 +103,8 @@ TRAIN_ON_GPU.md                   step-by-step sheet for the GPU training runs
 | Fine-tuning pipeline (music/noise, variable length, resume) | Built and tested on a 6 GB laptop GPU. First runs in progress (#5), **no results yet** |
 | Rotary positions (`--positions rope`) | Built and tested. **Not trained yet** |
 | Word times from a CTC head (`--ctc-weight 0.3`) | Built and tested. **Not trained yet** |
+| Speech, music and noise tags from a tag head (`--tag-weight 0.1`) | Built and tested. **Not trained yet** |
+| Confidence per written word (`train/confidence.py`, run after fine-tuning) | Built and tested. **Not trained yet** |
 
 ## Numbers measured so far
 

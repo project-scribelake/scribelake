@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Dict, List
 
 MODALITIES = ("voice", "lips", "music")
 
@@ -60,3 +61,27 @@ class Record:
             "confidence": self.confidence,
             "model": self.model,
         }
+
+
+def word_records(video_id: str, words, confidence, model: str) -> List[Record]:
+    """One checked record per written word.
+
+    words: output of word_timestamps. confidence: one number per word, in the same
+    order, from ConfidenceHead.confidence (or WordTiming.probability without a head).
+
+    Where the decoder got stuck repeating itself, the confidence becomes 0. The head
+    never learned from such text, and a repeated word often looks very certain. We check
+    30 s at a time, because the normal text of a whole video would also look repetitive.
+    """
+    from .model.heads import is_loop  # here, because the rest of this file needs no torch
+
+    texts: Dict[int, str] = {}
+    for w in words:
+        texts[int(w.start // 30)] = texts.get(int(w.start // 30), "") + w.word
+    stuck = {piece for piece, text in texts.items() if is_loop(text)}
+    records = [Record(video_id, w.start, w.end, "voice", "word", w.word.strip(),
+                      0.0 if int(w.start // 30) in stuck else float(c), model)
+               for w, c in zip(words, confidence, strict=True)]
+    for r in records:
+        r.validate()
+    return records

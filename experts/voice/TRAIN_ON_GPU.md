@@ -62,7 +62,7 @@ Without them, crude built-in sounds are used, which is much weaker. Then leave o
 python -m pytest tests/test_train.py -q
 ```
 
-## 3. The three training runs
+## 3. The training runs
 
 PowerShell, from `experts/voice`:
 
@@ -80,6 +80,25 @@ python -m scribelake_voice.train.finetune @ALL --out runs/B --length-mode variab
 # Run C: B with the first 2 encoder layers frozen
 python -m scribelake_voice.train.finetune @ALL --out runs/C --length-mode variable --length-range 2 60 --freeze-encoder-layers 2 --max-steps 1000
 ```
+
+The runs that add one improvement at a time to B, and G with all of them (**not trained yet**, one after another, after A, B and C are scored):
+
+```powershell
+$VAR = "--length-mode variable --length-range 2 60 --max-steps 1000".Split(" ")
+$F = "--tag-weight 0.1 --partial-background --background-only-prob 0.1".Split(" ")
+
+# Run D: B with rotary positions
+python -m scribelake_voice.train.finetune @ALL @VAR --out runs/D --positions rope
+# Run E: B with the CTC head for word times
+python -m scribelake_voice.train.finetune @ALL @VAR --out runs/E --ctc-weight 0.3
+# Run F: B with the speech/music/noise tags. The other two options are needed too: without
+# them a clip has no part without music or noise, and none without speech, to learn from
+python -m scribelake_voice.train.finetune @ALL @VAR --out runs/F @F
+# Run G: everything
+python -m scribelake_voice.train.finetune @ALL @VAR --out runs/G --positions rope --ctc-weight 0.3 @F
+```
+
+F and G are checked on other validation clips than B (some without speech), so do not compare their validation losses with B's. Compare the runs with `evaluate`, below. For E, compare its `text_loss` with B's `loss`.
 
 Linux/Mac: write `ALL="--train-root ..."` and use `$ALL` instead of `@ALL`. Use `--amp fp16` if the GPU does not support bf16.
 

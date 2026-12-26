@@ -24,9 +24,9 @@ Everything here is deterministic given a seed.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import soundfile as sf
@@ -34,6 +34,7 @@ import soundfile as sf
 SAMPLE_RATE = 16000
 N_SAMPLES_30S = 30 * SAMPLE_RATE
 AUDIO_EXTS = (".wav", ".flac", ".ogg", ".mp3")
+Span = Tuple[int, int]  # a stretch of audio: (first sample, sample after the last one)
 # When gluing utterances to an exact length, leave a rest shorter than this silent.
 # Only a handful of recordings are short enough to fill it, so the same few phrases
 # would end thousands of clips and the model could learn to invent them.
@@ -125,6 +126,29 @@ def mix_noise(speech: np.ndarray, noise: np.ndarray, snr_db: float) -> np.ndarra
     """
     out = speech.astype(np.float32) + scale_noise(speech, noise, snr_db)
     return np.clip(out, -1.0, 1.0).astype(np.float32)
+
+
+# Loudness of clips without speech, in dB below full scale (0 = as loud as a file can be).
+# LibriSpeech speech is around -24, real music files are mostly between -22 and -10.
+BACKGROUND_DB = (-40.0, -10.0)
+
+
+def set_level(wave: np.ndarray, level_db: float) -> np.ndarray:
+    """Scale to an average loudness in dB below full scale.
+
+    For clips without speech, where "louder or quieter than the speech" means nothing.
+    """
+    power = _power(wave)
+    if power < 1e-20:  # a silent stretch stays silent
+        return np.zeros_like(wave, dtype=np.float32)
+    return np.clip(wave * np.sqrt(10.0 ** (level_db / 10.0) / power), -1, 1).astype(np.float32)
+
+
+def random_span(n: int, rng: np.random.Generator) -> Span:
+    """A random part of a clip of n samples, 20% to 100% of its length."""
+    length = max(1, int(n * rng.uniform(0.2, 1.0)))
+    start = int(rng.integers(0, n - length + 1))
+    return start, start + length
 
 
 # --------------------------------------------------------------------------
@@ -259,6 +283,8 @@ class BatchConfig:
     snr_range: Tuple[float, float] = (-5.0, 20.0)
     length_mode: str = "fixed30"            # "fixed30" or "variable"
     length_range: Tuple[float, float] = (2.0, 60.0)  # seconds, variable mode only
+    partial_background: bool = False  # background under a random part of the clip, not all of it
+    p_background_only: float = 0.0    # chance of a clip without speech (half music, half noise)
 
 
 @dataclass
@@ -266,6 +292,10 @@ class Batch:
     audio: np.ndarray        # [batch, samples] float32
     texts: List[str]
     kinds: List[str]         # what was mixed in, per example (for debugging)
+    # Where each sound is, per example. Padding is none of the three.
+    speech: List[List[Span]] = field(default_factory=list)
+    music: List[List[Span]] = field(default_factory=list)
+    noise: List[List[Span]] = field(default_factory=list)
 
 
 class BatchBuilder:
@@ -281,13 +311,18 @@ class BatchBuilder:
             raise ValueError("length_mode must be 'fixed30' or 'variable'")
 
     # -- speech ------------------------------------------------------------
-    def _concat_to_length(self, target: int, rng: np.random.Generator) -> Tuple[np.ndarray, str]:
+    def _concat_to_length(
+        self, target: int, rng: np.random.Generator
+    ) -> Tuple[np.ndarray, str, List[Tuple[int, int, int]]]:
         """Glue whole utterances into exactly `target` samples, with joined text.
 
         We never cut an utterance (the text would no longer match). Utterances
         are added while they fit; the leftover (at most a few seconds, see
         MIN_FILL_SAMPLES) becomes pauses between utterances, so no padding is
         needed at the end.
+
+        The third result says where each utterance was placed:
+        (dataset index, start sample, length in samples).
         """
         lengths = self.ds.lengths
         target = max(target, int(lengths.min()))
@@ -312,57 +347,91 @@ class BatchBuilder:
         gaps = [leftover // n_gaps] * n_gaps
         gaps[-1] += leftover - sum(gaps)
         parts: List[np.ndarray] = []
+        placed: List[Tuple[int, int, int]] = []
         for k, w in enumerate(waves):
+            placed.append((chosen[k], sum(len(p) for p in parts), len(w)))
             parts.append(w)
             if k < len(gaps):
                 parts.append(np.zeros(gaps[k], dtype=np.float32))
         audio = np.concatenate(parts)
         assert len(audio) == target
-        return audio, " ".join(self.ds.texts[i] for i in chosen)
+        return audio, " ".join(self.ds.texts[i] for i in chosen), placed
 
-    def _speech(self, rng: np.random.Generator, target: Optional[int]) -> Tuple[np.ndarray, str]:
+    def _speech(
+        self, rng: np.random.Generator, target: Optional[int]
+    ) -> Tuple[np.ndarray, str, List[Tuple[int, int, int]]]:
         if target is None:  # fixed30: one utterance, trimmed/padded to 30 s later
             ok = np.flatnonzero(self.ds.lengths <= N_SAMPLES_30S)  # never cut an utterance
             i = int(ok[int(rng.integers(len(ok)))])
-            return self.ds.item(i)
+            audio, text = self.ds.item(i)
+            return audio, text, [(i, 0, len(audio))]
         return self._concat_to_length(target, rng)
 
     # -- background --------------------------------------------------------
-    def add_background(self, speech: np.ndarray, rng: np.random.Generator) -> Tuple[np.ndarray, str]:
+    def add_background(
+        self, speech: np.ndarray, rng: np.random.Generator, extra_rng: Optional[np.random.Generator] = None
+    ) -> Tuple[np.ndarray, str, Dict[str, Span]]:
+        """-> (mixed audio, what was added, where each added sound is).
+
+        With partial_background the mix is made as always, and then each sound is kept
+        only inside a random part of the clip, drawn from extra_rng.
+        """
         c = self.cfg
         if rng.random() < c.p_clean:
-            return speech, "clean"
+            return speech, "clean", {}
         use_noise, use_music = rng.random() < c.p_noise, rng.random() < c.p_music
         if not (use_noise or use_music):
-            return speech, "clean"
+            return speech, "clean", {}
         n = len(speech)
         extra = np.zeros(n, dtype=np.float32)
-        kinds = []
-        if use_noise:
+        kinds, spans = [], {}
+        for kind in ["noise"] * use_noise + ["music"] * use_music:
             snr = rng.uniform(*c.snr_range)
-            extra += scale_noise(speech, self.sources.noise(n, rng), snr)
-            kinds.append("noise")
-        if use_music:
-            snr = rng.uniform(*c.snr_range)
-            extra += scale_noise(speech, self.sources.music(n, rng), snr)
-            kinds.append("music")
-        return np.clip(speech + extra, -1, 1).astype(np.float32), "+".join(kinds)
+            sound = scale_noise(speech, getattr(self.sources, kind)(n, rng), snr)
+            start, end = random_span(n, extra_rng) if c.partial_background else (0, n)
+            extra[start:end] += sound[start:end]
+            kinds.append(kind)
+            if sound[start:end].any():  # a file can contain silence: then there is nothing to tag
+                spans[kind] = (start, end)
+        return np.clip(speech + extra, -1, 1).astype(np.float32), "+".join(kinds), spans
+
+    def _background_only(self, n: int, rng: np.random.Generator) -> Tuple[np.ndarray, str, Dict[str, Span]]:
+        """Like add_background, but without speech: music or noise for the whole clip.
+
+        No babble: it is made of real voices, and the text here says that nobody speaks.
+        (MUSAN's noise files "usually" have no intelligible speech, says its README, so a
+        few of them may still have some.)
+        """
+        kind = "music" if rng.random() < 0.5 else "noise"
+        sources = replace(self.sources, dataset=None)
+        audio = set_level(getattr(sources, kind)(n, rng), rng.uniform(*BACKGROUND_DB))
+        return audio, f"{kind} only", {kind: (0, n)} if audio.any() else {}
 
     # -- batch -------------------------------------------------------------
     def build(self, step: int) -> Batch:
         rng = np.random.default_rng([self.seed, step])
+        # The new options draw from their own stream. So with them on, every clip with speech
+        # still has the speech, the sounds and the loudness it has without them.
+        extra_rng = np.random.default_rng([self.seed, step, 1])
         c = self.cfg
         target = None
         if c.length_mode == "variable":
             seconds = rng.uniform(*c.length_range)
             target = int(round(seconds * SAMPLE_RATE))
         audios, texts, kinds = [], [], []
+        where: Dict[str, List[List[Span]]] = {"speech": [], "music": [], "noise": []}
         for _ in range(c.batch_size):
-            speech, text = self._speech(rng, target)
-            mixed, kind = self.add_background(speech, rng)
+            speech, text, placed = self._speech(rng, target)
+            mixed, kind, spans = self.add_background(speech, rng, extra_rng)
+            if extra_rng.random() < c.p_background_only:  # takes the place of the clip just made
+                text, placed = "", []
+                mixed, kind, spans = self._background_only(len(speech), extra_rng)
             if target is None:  # fixed30: pad with silence like OpenAI
                 mixed = np.pad(mixed, (0, N_SAMPLES_30S - len(mixed)))
             audios.append(mixed)
             texts.append(text)
             kinds.append(kind)
-        return Batch(np.stack(audios).astype(np.float32), texts, kinds)
+            where["speech"].append([(start, start + length) for _, start, length in placed])
+            for name in ("music", "noise"):
+                where[name].append([spans[name]] if name in spans else [])
+        return Batch(np.stack(audios).astype(np.float32), texts, kinds, **where)

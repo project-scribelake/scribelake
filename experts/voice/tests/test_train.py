@@ -256,6 +256,17 @@ def small_run(base, root, out, *extra, arch=None):
                           "--log-every", "2", *extra])
 
 
+@pytest.mark.parametrize("given, missing", [
+    (["--music-dir", "--noise-dir"], "no --val-music-dir and --val-noise-dir,"),
+    (["--music-dir", "--noise-dir", "--val-noise-dir"], "no --val-music-dir,"),
+    (["--music-dir", "--val-music-dir"], None), ([], None)])
+def test_validation_on_training_sounds_gives_one_warning(fake_librispeech, tmp_path, capsys, given, missing):
+    sounds = str(fake_librispeech.root)  # any audio files will do
+    small_run(tmp_path / "base.pt", fake_librispeech.root, tmp_path / "out", *(x for g in given for x in (g, sounds)))
+    warnings = [line for line in capsys.readouterr().out.splitlines() if "WARNING" in line]
+    assert len(warnings) == (missing is not None) and all(missing in line for line in warnings)
+
+
 def test_ctc_head_trains_and_both_losses_are_logged(fake_librispeech, tmp_path):
     m = small_run(tmp_path / "base.pt", fake_librispeech.root, tmp_path / "E", "--ctc-weight", "0.3")
     for row in m["train"] + m["val"]:
