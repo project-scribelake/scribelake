@@ -12,12 +12,11 @@ dependencies = [
     "numpy",
     "jiwer",
     "soundfile",
+    "openai-whisper",  # its tokenizer; also the weights download, and the model our tests compare with
 ]
 
 [project.optional-dependencies]
 dev = ["pytest"]
-# OpenAI's reference implementation, used only to check our model against.
-reference = ["openai-whisper"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

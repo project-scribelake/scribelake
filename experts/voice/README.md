@@ -10,10 +10,10 @@ You need Python 3.10+ and `ffmpeg` on the PATH.
 cd experts/voice
 python -m venv .venv
 # Windows: .venv\Scripts\activate        Linux/Mac: source .venv/bin/activate
-pip install -e ".[dev,reference]"
+pip install -e ".[dev]"
 ```
 
-The `reference` extra installs OpenAI's `openai-whisper` package. We use it for the tokenizer, to download the weights, and to check our model against OpenAI's.
+This also installs OpenAI's `openai-whisper` package. We use it for the tokenizer, to download the weights, and to check our model against OpenAI's.
 
 Download the `base.en` weights (about 140 MB) into `data/weights/`:
 
@@ -286,4 +286,3 @@ Choose any later change on `dev-clean`: `test-clean` has now been used.
 - Save the encoder's internal features with timestamps, for the core.
 - Phrase search in the records of `VoiceExpert`, also for the old spelling ("to morrow").
 - Switch to the shared record from issue #1 once it is merged.
-- Decide whether `openai-whisper` (needed for the tokenizer) moves from the optional `reference` extra into the main dependencies.

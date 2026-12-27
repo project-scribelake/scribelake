@@ -26,7 +26,7 @@ python -m venv .venv
 pip install torch --index-url https://download.pytorch.org/whl/cu121
 
 # 2) Then our package and extras
-pip install -e ".[dev,reference]"
+pip install -e ".[dev]"
 
 # 3) Check the GPU is seen (should print True)
 python -c "import torch; print(torch.cuda.is_available())"

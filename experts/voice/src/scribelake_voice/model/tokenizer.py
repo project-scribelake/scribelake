@@ -8,8 +8,7 @@ different pieces than the ones the weights learned.
 
 We reuse OpenAI's tokenizer instead of rewriting it: it is a lookup table,
 not part of the neural network, so there is nothing about the model to learn
-by reimplementing it. It needs the `openai-whisper` package (the `reference`
-extra in pyproject.toml).
+by reimplementing it. It comes from the `openai-whisper` package.
 """
 
 from __future__ import annotations
@@ -22,6 +21,6 @@ def get_tokenizer(multilingual: bool = False):
     except ImportError as e:
         raise ImportError(
             "The tokenizer comes from openai-whisper. "
-            "Install it with: pip install -e 'experts/voice[reference]'"
+            "Install it with: pip install openai-whisper (not: whisper, which is something else)"
         ) from e
     return _get(multilingual=multilingual)
