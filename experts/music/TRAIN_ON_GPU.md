@@ -27,8 +27,8 @@ should show a hash starting with `6f8240784497`. If it differs, stop and report 
 ## 2. Freeze the validation and test clips (once)
 
 ```powershell
-.\.venv\Scripts\python -m scribelake_music.train.mix freeze --split val  --out data/frozen/val
-.\.venv\Scripts\python -m scribelake_music.train.mix freeze --split test --out data/frozen/test
+.\.venv\Scripts\python -m scribelake_music.train.mix freeze --split val  --out data/frozen2/val
+.\.venv\Scripts\python -m scribelake_music.train.mix freeze --split test --out data/frozen2/test
 ```
 
 Never make these again after step 3, or before and after cannot be compared.
@@ -37,7 +37,7 @@ Never make these again after step 3, or before and after cannot be compared.
 
 ```powershell
 $W = "data/weights/Cnn14_DecisionLevelMax_mAP=0.385.pth"
-.\.venv\Scripts\python -m scribelake_music.train.evaluate --checkpoint $W --val data/frozen/val --test data/frozen/test --out runs/baseline.json
+.\.venv\Scripts\python -m scribelake_music.train.evaluate --checkpoint $W --val data/frozen2/val --test data/frozen2/test --out runs/baseline2.json
 ```
 
 ## 4. Memory test: 20 steps
@@ -59,7 +59,7 @@ If the wait for data is more than about 10%, try `--workers 6` or `8` in a new 2
 ## 5. Training (only after the maintainer's OK)
 
 ```powershell
-.\.venv\Scripts\python -m scribelake_music.train.finetune --out runs/ft1 --batch-size 16
+.\.venv\Scripts\python -m scribelake_music.train.finetune --out runs/ft2 --batch-size 16
 ```
 
 Use `--batch-size 8 --grad-accum 2` if step 4 needed it. After an interruption, run the same
@@ -68,7 +68,7 @@ command with `--resume` added. Keep the laptop plugged in and switch off sleep m
 ## 6. The same test again, once
 
 ```powershell
-.\.venv\Scripts\python -m scribelake_music.train.evaluate --checkpoint runs/ft1/best.pt --val data/frozen/val --test data/frozen/test --baseline-json runs/baseline.json --out runs/ft1_test.json
+.\.venv\Scripts\python -m scribelake_music.train.evaluate --checkpoint runs/ft2/best.pt --val data/frozen2/val --test data/frozen2/test --baseline-json runs/baseline2.json --out runs/ft2_test.json
 ```
 
 This prints the before and after table. If there is no `best.pt`, no checkpoint kept false
@@ -80,7 +80,7 @@ Ask for access on [Zenodo](https://zenodo.org/records/3381249). Unpack it so tha
 `data\openbmat` holds the folders `annotations` and `audio`. Then, from the same folder as before:
 
 ```powershell
-.\.venv\Scripts\python -m scribelake_music.train.openbmat --data data/openbmat --before runs/baseline.json --after runs/ft1_test.json --out runs/ft1_openbmat.json
+.\.venv\Scripts\python -m scribelake_music.train.openbmat --data data/openbmat --before runs/baseline2.json --after runs/ft2_test.json --out runs/ft2_openbmat.json
 ```
 
 It scores both models and prints the full table with the OpenBMAT line filled in: about 10 minutes
@@ -90,5 +90,5 @@ this was written. Never use OpenBMAT for training or for choosing anything, and 
 
 ## Send back
 
-`runs/baseline.json`, `runs/mem16/metrics.json`, `runs/ft1/metrics.json`, `runs/ft1_test.json`, `runs/ft1_openbmat.json`, the
-printed table and any errors. Share `runs/ft1/best.pt` by Google Drive. Never commit `data/` or `runs/`.
+`runs/baseline2.json`, `runs/mem16/metrics.json`, `runs/ft2/metrics.json`, `runs/ft2_test.json`, `runs/ft2_openbmat.json`, the
+printed table and any errors. Share `runs/ft2/best.pt` by Google Drive. Never commit `data/` or `runs/`.

@@ -14,10 +14,10 @@ How a clip is made
 2. Music is a crop of one song. In val and test it plays 30-70% of the clip.
 3. Each part is scaled by its *gated* level: RMS over the 50 ms windows within
    40 dB of its loudest window. Pauses therefore do not count as "quiet".
-4. A faint noise floor is added, and in training sometimes MUSAN noise. With
-   speech in the clip, both follow the same rule whether or not there is music:
-   if the background were cleaner under quiet music, the model could learn
-   "clean background = music" instead of listening for the music.
+4. A steady noise floor is added, and in training sometimes MUSAN noise. Both
+   follow ONE rule in every clip, from easy to hear to almost silent. In the first
+   version clips with speech had a much cleaner background than the others. So
+   the model learned "clean background = speech" and heard speech in clean music.
 5. If the sum would clip, everything is turned down together.
 
 Is "music under speech" really what we measure?
@@ -35,8 +35,8 @@ on*, not with the speech of the whole clip. On real clips those two differ by up
 to about 3 dB, which would blur "equal" (-1 to +1 dB).
 
 Freeze val and test once, then never mix them again:
-    python -m scribelake_music.train.mix freeze --split val  --out data/frozen/val
-    python -m scribelake_music.train.mix freeze --split test --out data/frozen/test
+    python -m scribelake_music.train.mix freeze --split val  --out data/frozen2/val
+    python -m scribelake_music.train.mix freeze --split test --out data/frozen2/test
 """
 
 from __future__ import annotations
@@ -92,23 +92,22 @@ class Recipe:
 
 
 CONDITIONS: Dict[str, Recipe] = {
-    "music_louder": Recipe(0.15, True, True, train_db=(3, 12), eval_db=(5, 10)),
-    "music_equal": Recipe(0.15, True, True, train_db=(-3, 3), eval_db=(-1, 1)),
-    "music_quieter": Recipe(0.10, True, True, train_db=(-10, -3), in_eval=False),
-    "music_much_quieter": Recipe(0.20, True, True, train_db=(-25, -10), eval_db=(-20, -10)),
+    "music_louder": Recipe(0.13, True, True, train_db=(3, 12), eval_db=(5, 10)),
+    "music_equal": Recipe(0.13, True, True, train_db=(-3, 3), eval_db=(-1, 1)),
+    "music_quieter": Recipe(0.09, True, True, train_db=(-10, -3), in_eval=False),
+    "music_much_quieter": Recipe(0.18, True, True, train_db=(-25, -10), eval_db=(-20, -10)),
     "music_quiet_alone": Recipe(0.10, True, train_dbfs=(-60, -40), eval_dbfs=(-55, -40)),
-    "music_normal_alone": Recipe(0.05, True, train_dbfs=(-35, -15), in_eval=False),
+    "music_normal_alone": Recipe(0.12, True, train_dbfs=(-35, -10), eval_dbfs=(-30, -12)),
     "speech_only": Recipe(0.15, speech=True),
     "noise_only": Recipe(0.10, train_dbfs=(-60, -20), eval_dbfs=(-60, -20)),
 }
 EVAL_CONDITIONS = tuple(name for name, r in CONDITIONS.items() if r.in_eval)
 SPEECH_DBFS = (-30.0, -18.0)
-FLOOR_BELOW_DB = (10.0, 25.0)  # noise floor under the only source (no speech in the clip)
-# With speech: under the SPEECH, with or without music. 40 dB also keeps it well
-# under the quietest training music (25 dB below speech).
-FLOOR_BELOW_SPEECH_DB = (40.0, 55.0)
+# Both are below the quietest source of the clip. A clip with one source only gets
+# the background of a mix whose second source we "forgot" (see _background_level).
+FLOOR_BELOW_DB = (10.0, 60.0)
 TRAIN_NOISE_CHANCE = 0.3
-TRAIN_NOISE_BELOW_DB = (0.0, 20.0)  # MUSAN noise, never above the quietest source
+TRAIN_NOISE_BELOW_DB = (0.0, 20.0)  # MUSAN noise
 MUSIC_SHARE = (0.3, 0.7)
 MUSAN_SPEECH_CHANCE = 0.2  # of the training clips with speech; the rest is LibriSpeech
 
@@ -392,16 +391,33 @@ def _floor(rng: np.random.Generator) -> np.ndarray:
 # --------------------------------------------------------------------------
 def _rng(*key) -> np.random.Generator:
     """A generator seeded by its arguments. Python's hash() changes between runs."""
-    digest = hashlib.sha256(json.dumps(["scribelake-mix-1", *key]).encode()).digest()
+    digest = hashlib.sha256(json.dumps(["scribelake-mix-2", *key]).encode()).digest()
     return np.random.default_rng(np.frombuffer(digest, dtype="<u4").tolist())
 
 
-def _mix_ratio(rng: np.random.Generator) -> float:
-    """A music-to-speech ratio drawn like those of the training mixes, all together."""
-    mixes = [r for r in CONDITIONS.values() if r.music and r.speech]
-    shares = np.cumsum([r.train_share for r in mixes])
+def _mix_ratio(rng: np.random.Generator, train: bool) -> float:
+    """A music-to-speech ratio drawn like those of the mixes of this kind of split, all together."""
+    mixes = [r for r in CONDITIONS.values() if r.music and r.speech and (train or r.in_eval)]
+    shares = np.cumsum([r.train_share if train else 1.0 for r in mixes])
     k = int(np.searchsorted(shares, rng.random() * shares[-1], side="right"))
-    return _uniform(rng, mixes[k].train_db)
+    return _uniform(rng, mixes[k].train_db if train else mixes[k].eval_db)
+
+
+def _background_level(rng: np.random.Generator, train: bool, target: Dict[str, float],
+                      ratio: Optional[float]) -> float:
+    """The level (dBFS) that floor and noise are measured from: that of the quietest source.
+
+    In a mix this is |ratio| dB below the louder source. If only mixes had their
+    background that much lower, the background would say what is in the clip. So a
+    clip with one source draws a ratio too, and pretends to have a second source.
+    Louder music counts half: a listener may compare the background with the
+    speech (then it should count 0) or with the loudest sound (then fully). This
+    way both comparisons look alike in every kind of clip, to within 2 dB.
+    """
+    if ratio is None:
+        ratio = _mix_ratio(rng, train)
+        return max(target.values()) - (-ratio if ratio < 0 else ratio / 2)
+    return min(target["speech"] + min(0.0, ratio), target["music"])
 
 
 def make_stems(splits: dict, split: str, condition: str, seed: int, index: int) -> Stems:
@@ -422,6 +438,7 @@ def make_stems(splits: dict, split: str, condition: str, seed: int, index: int) 
                   "has_vocals": None, "requested_db": None, "achieved_db": None,
                   "speech_share_of_music": None}
     onset, offset = 0, 0
+    ratio: Optional[float] = None
     if recipe.music:
         parts["music"], onset, offset, song, start = _place_music(splits, split, rng, seed, index)
         t = np.arange(N_FRAMES) * HOP
@@ -443,22 +460,14 @@ def make_stems(splits: dict, split: str, condition: str, seed: int, index: int) 
         only = "music" if recipe.music else "noise"
         target[only] = _uniform(rng, recipe.train_dbfs if train else recipe.eval_dbfs)
         meta["requested_dbfs"] = target[only]
+    background = _background_level(rng, train, target, ratio)
     wanted_noise = not recipe.music and not recipe.speech
     if wanted_noise or (train and rng.random() < TRAIN_NOISE_CHANCE):
         parts["noise"], sources["noise"] = _place_noise(splits, split, rng, seed, index)
         if not wanted_noise:
-            # Up to 20 dB below the quietest wanted source. Speech without music gets
-            # the noise level of a mix whose music we "forgot", so that the noise
-            # level says nothing about whether music is there.
-            reference = min(target.values())
-            if recipe.speech:
-                reference = target["speech"] + min(0.0, ratio if recipe.music else _mix_ratio(rng))
-            target["noise"] = reference - _uniform(rng, TRAIN_NOISE_BELOW_DB)
+            target["noise"] = background - _uniform(rng, TRAIN_NOISE_BELOW_DB)
     parts["floor"] = _floor(rng)
-    if recipe.speech:
-        target["floor"] = target["speech"] - _uniform(rng, FLOOR_BELOW_SPEECH_DB)
-    else:
-        target["floor"] = target["music" if recipe.music else "noise"] - _uniform(rng, FLOOR_BELOW_DB)
+    target["floor"] = background - _uniform(rng, FLOOR_BELOW_DB)
 
     gains = {name: _gain(target[name] - gated_db(x)) for name, x in parts.items()}
     for name, x in parts.items():

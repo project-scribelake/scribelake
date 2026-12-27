@@ -3,6 +3,12 @@
 Status: approved by the maintainer on 2026-12-25, with MUSAN as the only music source.
 Full-band music (such as FMA) is a possible next experiment, not part of this one.
 
+**Second version, 2026-12-28.** The first model (`runs/ft1`) marked clean music as speech, because in
+our mixes only clips with speech had a clean background. Changed: one background rule for all clips,
+more normal music alone (also in val and test), false speech in music is scored, and a new
+best-checkpoint rule. The new clips are in `data/frozen2`. Results of the two versions are measured on
+different clips, so they cannot be compared directly.
+
 Goal: answer "is music playing?" and "is speech playing?" over time, better than
 the original PANNs on music under speech and on very quiet music, with no more
 false alarms on speech-only clips.
@@ -43,7 +49,7 @@ load_frozen(out: Path) -> list[FrozenClip]    # refuses to load if any hash diff
 # FrozenClip: path, condition, frames bool [1001, 2], music_group (str or None), meta dict, audio() -> float32 [320000]
 # Column order everywhere: 0 = music, 1 = speech. Frame t is centred on t * 10 ms.
 # The four music conditions: "music_louder", "music_equal", "music_much_quieter", "music_quiet_alone".
-# Others: "speech_only", "noise_only"; training only: "music_quieter", "music_normal_alone".
+# Others: "music_normal_alone", "speech_only", "noise_only"; training only: "music_quieter".
 
 # metrics.py
 f1(tp, fp, fn) -> float                       # 0-100; nan if the condition has no music at all
@@ -59,9 +65,9 @@ load_detector(path, device) -> nn.Module      # original PANNs (527 outputs) or 
 ```
 
 ```
-python -m scribelake_music.train.mix      freeze --split val|test --out data/frozen/<split>
+python -m scribelake_music.train.mix      freeze --split val|test --out data/frozen2/<split>
 python -m scribelake_music.train.finetune --out runs/<name> --batch-size 16 --grad-accum 1 --amp bf16 [--max-steps N] [--resume]
-python -m scribelake_music.train.evaluate --checkpoint <file> --val data/frozen/val --test data/frozen/test --out runs/<name>.json
+python -m scribelake_music.train.evaluate --checkpoint <file> --val data/frozen2/val --test data/frozen2/test --out runs/<name>.json
 ```
 
 ## 3. Model
@@ -114,22 +120,24 @@ within 40 dB of its loudest window), so pauses do not distort ratios.
 
 | Condition | Training range | Val and test range | Training share |
 |---|---|---|---:|
-| music louder than speech | +3 to +12 dB | +5 to +10 dB | 15% |
-| equal | -3 to +3 dB | -1 to +1 dB | 15% |
-| quieter (training only) | -10 to -3 dB | - | 10% |
-| much quieter | -25 to -10 dB | -20 to -10 dB | 20% |
+| music louder than speech | +3 to +12 dB | +5 to +10 dB | 13% |
+| equal | -3 to +3 dB | -1 to +1 dB | 13% |
+| quieter (training only) | -10 to -3 dB | - | 9% |
+| much quieter | -25 to -10 dB | -20 to -10 dB | 18% |
 | very quiet music alone | -60 to -40 dBFS | -55 to -40 dBFS | 10% |
-| normal music alone (training only) | -35 to -15 dBFS | - | 5% |
+| normal music alone | -35 to -10 dBFS | -30 to -12 dBFS | 12% |
 | speech only | - | - | 15% |
 | noise only | -60 to -20 dBFS | -60 to -20 dBFS | 10% |
 
-- Speech sits at -30 to -18 dBFS. Every clip gets a faint noise floor, so the model
-  cannot learn that "not digital silence" means music. With speech in the clip it is
-  40-55 dB below the **speech**, by the same rule with and without music; otherwise 10-25 dB
-  below the only source. (The first version used the quietest source. The review showed that
-  this gave quiet music away through a cleaner background.)
-- Training clips also get MUSAN noise 30% of the time, 0-20 dB below the quietest wanted
-  source. Speech-only clips draw that level as if they were a mix, for the same reason.
+- Speech sits at -30 to -18 dBFS. Every clip gets a steady noise floor, so the model
+  cannot learn that "not digital silence" means music. It is 10-60 dB below the **quietest**
+  source: from easy to hear to almost silent.
+- **The background must not say what is in the clip.** A clip with one source (speech, music or
+  noise alone) therefore draws a music-to-speech ratio too, and gets the background of a mix with
+  that ratio. A test checks that the background looks alike in all kinds of clips. (Before, it was
+  40-55 dB below speech, but 10-25 dB below music or noise without speech. This gave speech away.)
+- Training clips also get MUSAN noise 30% of the time, 0-20 dB below the quietest source, by the
+  same rule.
 - If a mix would clip, the **whole** mix is turned down, which keeps the ratio.
 - **Music starts or stops mid-clip in every val and test music clip** (playing for
   30-70% of the time), and in half of the training ones. Without music-free time, a
@@ -150,12 +158,15 @@ within 40 dB of its loudest window), so pauses do not distort ratios.
   four music conditions on **validation**. Stored in the result file, then applied to test.
 - 95% intervals come from resampling by music file, because MUSAN's 10% test share holds
   few distinct songs.
+- **Music marked as speech**: % of the time that songs without singing, playing alone, are marked as
+  speech. Songs with singing are reported separately. Speech F1 counts these mistakes too, except
+  in songs with singing.
 - Extra rows, not in your table: speech F1, and music F1 with the fine-tuned threshold
   raised until its validation false alarms match the original's. This shows whether a gain
   is real or only a looser threshold.
 - OpenBMAT: "not available" until access is approved. Testing only. Rules below.
 
-Frozen sets: 200 clips per condition for test, 100 for val, stored as files with
+Frozen sets (7 conditions): 200 clips per condition for test, 100 for val, stored as files with
 hashes. The evaluator refuses changed files.
 
 ### OpenBMAT (rules fixed on 2026-12-25, before anyone here had seen the data)
@@ -182,8 +193,8 @@ hashes. The evaluator refuses changed files.
   values and may only be changed using validation results.
 - 6,000 steps at batch 16, bf16. Validate every 500 steps.
 - **Best checkpoint:** highest average validation music F1 among checkpoints whose
-  validation speech-only false alarms are no higher than step 0 (the original). If
-  none qualifies, we report that and do not lower the bar.
+  validation speech-only false alarms are no higher, and speech F1 no lower, than at step 0
+  (the original). If none qualifies, we report that and do not lower the bar.
 - Each run saves arguments, seed, commit, split hash, loss, step time and peak memory.
   Resume restores model, optimizer, schedule, random state and step.
 

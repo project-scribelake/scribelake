@@ -16,7 +16,7 @@ def _two(music, speech=None):
 
 
 def _random_conditions(rng, n=3, steps=6, repeat=4, decimals=1):
-    """All six conditions, with block-like scores and many equal values."""
+    """All seven conditions, with block-like scores and many equal values."""
     scores, labels = {}, {}
     for c in M.ALL_CONDITIONS:
         y = rng.random((n, steps * repeat, 2)) < 0.5
@@ -215,6 +215,9 @@ def test_summarise_by_hand():
     labels["speech_only"] = _two([[0, 0, 0, 0]], [[1, 1, 1, 1]])
     scores["noise_only"] = _two([[.7, .8, .1, .1]], [[0, 0, 0, 0]])  # 2 of 4 = 50%
     labels["noise_only"] = _two([[0, 0, 0, 0]])
+    # Normal music alone, 3 of its 4 frames. It has its own F1 row, but is not in the mean.
+    scores["music_normal_alone"] = _two([[.1, .1, .1, .1]], [[.9, .1, .1, .1]])
+    labels["music_normal_alone"] = _two([[1, 1, 1, 0]], [[0, 0, 0, 0]])
     out = M.summarise(scores, labels)
     assert out["threshold"] == 0.6
     assert out["mean_music_f1"] == 100.0 and out["music_f1"] == {c: 100.0 for c in M.MUSIC_CONDITIONS}
@@ -223,12 +226,51 @@ def test_summarise_by_hand():
     # Speech: frame 1 of the music clips (music on, nobody talking) is left out, so
     # its .7 is no false positive. t=.2 finds .8 and .2 in all, plus 4 speech_only: F1 100.
     assert out["speech_threshold"] == 0.2 and out["speech_f1"] == 100.0
+    assert out["music_as_speech_pct"] is None  # nobody said which songs have singing
 
     # Thresholds given by the caller are used as they are. At .95 nothing is found.
     out = M.summarise(scores, labels, threshold=0.95, speech_threshold=0.5)
     assert out["threshold"] == 0.95 and out["mean_music_f1"] == 0.0
     # speech: tp = 4*1 + 4 = 8, fn = 4 -> 16 / 20 = 80
     assert out["speech_f1"] == pytest.approx(80.0)
+
+
+def test_speech_in_music_counts_unless_the_song_is_sung():
+    # One clip per condition: the music plays in frames 0 to 3 of 4, and only
+    # "music_equal" and "speech_only" have speech. Speech scores as written here.
+    music = _two([[.9] * 4], [[.8, .6, .1, .1]])
+    scores = {c: music for c in M.WITH_MUSIC}
+    labels = {c: _two([[1, 1, 1, 1]]) for c in M.WITH_MUSIC}
+    labels["music_equal"] = _two([[1, 1, 1, 1]], [[1, 1, 1, 1]])
+    scores["music_equal"] = _two([[.9] * 4], [[.8, .8, .8, .8]])
+    scores["speech_only"], labels["speech_only"] = _two([[.1] * 4], [[.9] * 4]), _two([[0] * 4], [[1] * 4])
+    scores["noise_only"], labels["noise_only"] = _two([[.1] * 4]), _two([[0] * 4])
+    nobody = {c: np.array([False]) for c in M.ALL_CONDITIONS}
+
+    # No singing: every frame counts. At .7, frame 0 of the four other music
+    # clips is wrong: tp 8, fp 4 -> 16 / 20 = 80. Two of the 8 frames of the
+    # two music-alone clips are marked.
+    out = M.summarise(scores, labels, speech_threshold=0.7, sung_by_condition=nobody)
+    assert out["speech_f1"] == pytest.approx(80.0) and out["music_as_speech_pct"] == 25.0
+    # Without the notes about singing all of that stays hidden, as in the first version.
+    assert M.summarise(scores, labels, speech_threshold=0.7)["speech_f1"] == 100.0
+
+    # A sung song: its frames are left out of both numbers.
+    sung = {**nobody, "music_normal_alone": np.array([True])}
+    out = M.summarise(scores, labels, speech_threshold=0.55, sung_by_condition=sung)
+    # tp 8, fp 2 in each of three clips = 6 -> 16 / 22; the quiet clip alone: 2 of 4 frames.
+    assert out["speech_f1"] == pytest.approx(1600 / 22) and out["music_as_speech_pct"] == 50.0
+    # Only sung songs play alone: there is nothing to measure.
+    both = {**sung, "music_quiet_alone": np.array([True])}
+    assert M.summarise(scores, labels, speech_threshold=0.55, sung_by_condition=both)["music_as_speech_pct"] is None
+
+    # The threshold search sees the wrong frames too: .7 or less would mark them, so it goes up to .8,
+    # where frame 0 still is wrong but no speech is lost. With all songs sung it has no reason to.
+    assert M.choose_speech_threshold(scores, labels, nobody) == 0.8
+    # The sung clips are chosen one by one, not per condition.
+    two = np.concatenate([labels["music_quiet_alone"]] * 2)
+    assert M.speech_keep(two, np.array([True, False])).tolist() == [[False] * 4, [True] * 4]
+    assert not M.speech_keep(two).any()
 
 
 def test_summarise_needs_all_conditions():
@@ -248,5 +290,5 @@ def test_full_size_validation_is_fast():
     start = time.perf_counter()
     M.summarise(scores, labels)
     seconds = time.perf_counter() - start
-    print(f"summarise on 600 clips: {seconds:.2f} s")
+    print(f"summarise on 700 clips: {seconds:.2f} s")
     assert seconds < 5

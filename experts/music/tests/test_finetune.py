@@ -148,13 +148,15 @@ def test_overflowing_gradients_with_the_scaler():
 
 # ----------------------------------------------------------------- best so far
 def test_best_checkpoint_rule():
-    def val(f1, alarms):
-        return {"mean_music_f1": f1, "speech_only_false_alarm_pct": alarms}
+    def val(f1, alarms, speech=90.0):
+        return {"mean_music_f1": f1, "speech_only_false_alarm_pct": alarms, "speech_f1": speech}
     base = val(60, 5.0)
     assert not T.is_new_best(val(90, 5.1), base, None)  # better F1, but more false alarms
     assert T.is_new_best(val(50, 5.0), base, None)  # equal false alarms are allowed; F1 may even be lower
     assert T.is_new_best(val(71, 4.0), base, val(70, 1.0))
     assert not T.is_new_best(val(70, 0.0), base, val(70, 1.0))  # a tie keeps the earlier one
+    assert not T.is_new_best(val(99, 0.0, speech=89.9), base, None)  # worse on speech, e.g. hears it in music
+    assert T.is_new_best(val(71, 0.0, speech=90.0), base, None)
 
 
 # ------------------------------------------------------- the whole command line
@@ -315,9 +317,11 @@ def scripted_validation(monkeypatch, rows):
     rows = iter(rows)
     real = T.M.summarise
 
-    def fake(scores, labels):
+    def fake(scores, labels, sung_by_condition):
+        assert set(sung_by_condition) == set(labels)
         f1, alarms = next(rows)
-        return {**real(scores, labels), "mean_music_f1": f1, "speech_only_false_alarm_pct": alarms}
+        return {**real(scores, labels, sung_by_condition=sung_by_condition), "mean_music_f1": f1,
+                "speech_only_false_alarm_pct": alarms, "speech_f1": 90.0}
     monkeypatch.setattr(T.M, "summarise", fake)
 
 

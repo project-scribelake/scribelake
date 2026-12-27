@@ -9,7 +9,7 @@ A checkpoint file holding "deaf" cannot hear music scores below 0.35.
 import json
 import sys
 import types
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -30,6 +30,7 @@ class StandInClip:
     frames: np.ndarray
     music_group: str
     steps: np.ndarray  # [31, 2]
+    meta: dict = field(default_factory=lambda: {"has_vocals": None})
 
     def audio(self):
         x = np.zeros(320_000, np.float32)
@@ -63,7 +64,7 @@ def make_set(split):
         for k in range(2):
             frames = np.zeros((1001, 2), bool)
             steps = np.full((31, 2), 0.1, np.float32)
-            if c in M.MUSIC_CONDITIONS:
+            if c in M.WITH_MUSIC:
                 frames[:512, 0] = True
                 # the very quiet music only gets 0.3; the rest 0.8
                 steps[:16, 0] = 0.3 if c == "music_quiet_alone" else 0.8
@@ -73,11 +74,16 @@ def make_set(split):
                     steps[10:12, 0] = 0.8  # false alarms of both models, in test only
             if c == "music_equal" and split == "test":
                 steps[8:16, 0] = 0.7  # on test, a threshold of 0.7 would be better than 0.8
-            if c not in ("noise_only", "music_quiet_alone"):
+            if c == "music_normal_alone" and split == "test":
+                # Test only: the song with singing (clip 1) is taken for speech in
+                # 4 of its 16 steps, the one without (clip 0) in 2.
+                steps[:4 if k else 2, 1] = 0.95
+            if c not in ("noise_only", *M.MUSIC_ALONE):
                 frames[:, 1] = True
                 steps[:, 1] = 0.9
-            group = f"{split}-song{k}" if c in M.MUSIC_CONDITIONS else None
-            clips.append(StandInClip(Path(split) / f"{c}_{k}.wav", c, frames, group, steps))
+            group = f"{split}-song{k}" if c in M.WITH_MUSIC else None
+            sung = {"has_vocals": bool(k) if c in M.WITH_MUSIC else None}
+            clips.append(StandInClip(Path(split) / f"{c}_{k}.wav", c, frames, group, steps, sung))
     return clips
 
 
@@ -125,7 +131,20 @@ def test_baseline_run(world, capsys):
     assert rows["music_louder"]["value"] == 100.0 and rows["music_quiet_alone"]["value"] == 0.0
     # Test only: 2 of 31 steps at 0.8 in speech_only = 64 of 1001 frames, and half of
     # the "equal" music at 0.7 is missed: 2*256 / (2*256 + 256) = 66.7.
-    assert rows["speech_only"]["value"] == pytest.approx(6400 / 1001) and rows["speech"]["value"] == 100.0
+    assert rows["speech_only"]["value"] == pytest.approx(6400 / 1001)
+    # Speech is in the 3 mixes and speech_only, 2 clips each, and all of it is found.
+    # Wrong are the 2 steps in the song without singing. The sung one does not count.
+    found = 8 * 1001
+    assert rows["speech"]["value"] == pytest.approx(200 * found / (2 * found + 64))
+    # Music alone: 2 clips without singing (quiet and normal) of 16 steps each, and 2 with.
+    assert rows["music_as_speech"]["value"] == pytest.approx(100 * 2 / 32)
+    assert rows["singing_as_speech"]["value"] == pytest.approx(100 * 4 / 32)
+    assert saved["test"]["per_clip"]["singing_as_speech"]["clips"] == ["music_quiet_alone/music_quiet_alone_1.wav",
+                                                                       "music_normal_alone/music_normal_alone_1.wav"]
+    assert saved["test"]["per_clip"]["singing_as_speech"]["groups"] == ["test-song1"] * 2
+    assert saved["test"]["summary"]["music_as_speech_pct"] == rows["music_as_speech"]["value"]
+    assert saved["val"]["results"]["music_as_speech"]["value"] == 0.0
+    assert rows["music_normal_alone"]["value"] == 100.0  # an F1 row of its own, not part of the mean below
     assert saved["val"]["results"]["speech_only"]["value"] == 0.0
     assert rows["music_equal"]["value"] == pytest.approx(200 / 3)
     # The summary uses the validation threshold too, not the one that is best on test.
@@ -141,6 +160,7 @@ def test_baseline_run(world, capsys):
     assert "| Music louder than speech | music F1 | 100.0 (100.0 to 100.0) |  |  |" in table
     assert "| OpenBMAT | music F1 | not available | not available | |" in table
     assert "| False alarms, speech only | % of time | 6.4 (6.4 to 6.4) |  |  |" in table
+    assert "| Music without singing, alone: marked as speech | % of time | 6.2 (6.2 to 6.2) |  |  |" in table
 
 
 def test_before_after_table(world, capsys):
@@ -173,7 +193,7 @@ def test_before_after_table(world, capsys):
 
 def test_test_set_cannot_change_the_thresholds(world):
     first = world.run("good", "a.json")
-    # Test is opened only after all validation clips are scored (12 clips / 5 = 3 batches).
+    # Test is opened only after all validation clips are scored (14 clips / 5 = 3 batches).
     assert CALLS == ["opened val"] + ["scored"] * 3 + ["opened test"] + ["scored"] * 3
     rng = np.random.default_rng(0)
     for clip in world.sets["test"]:  # wreck the test scores and labels

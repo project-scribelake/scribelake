@@ -118,12 +118,12 @@ def test_absolute_levels_and_floor(stems_of, split, condition):
         got = {k: level(v) for k, v in stems.parts.items()}
         back = -20 * np.log10(stems.meta["clip_gain"])
         wanted = [k for k in ("music", "speech") if k in got] or ["noise"]
-        # The floor is there (not digital silence) but faint, at a level that with
-        # speech depends on the speech only.
-        below = got["speech" if recipe.speech else wanted[0]] - got["floor"]
-        low, high = (40, 55) if recipe.speech else (10, 25)
-        assert low - 0.1 <= below <= high + 0.1
-        assert got["floor"] <= min(got[k] for k in wanted) - 10 + 0.1
+        # The floor is there (not digital silence) and at least 10 dB below every
+        # source. A clip with one source gets it up to 25 dB lower still (20 in
+        # val and test), as if it had a second, quieter source.
+        below = min(got[k] for k in wanted) - got["floor"]
+        spare = 3 if len(wanted) == 2 else 25 if split == "train" else 20  # 3: "equal" is measured under the music only
+        assert 10 - 0.1 <= below <= 60 + spare + 0.1
         if recipe.speech:
             assert -30.1 <= got["speech"] + back <= -17.9
         else:
@@ -144,6 +144,7 @@ def test_background_does_not_give_music_away(splits, monkeypatch):
     """
     monkeypatch.setattr(M, "TRAIN_NOISE_CHANCE", 1.0)
     # Real placing, but one fixed sound each: only the levels matter here.
+    monkeypatch.setattr(M, "CLIP_SAMPLES", M.SAMPLE_RATE)  # 1 s is enough for that, and quick
     noise = np.random.default_rng(0).standard_normal(M.CLIP_SAMPLES)
     monkeypatch.setattr(M, "_place_noise", lambda *a: (noise.copy(), []))
     monkeypatch.setattr(M, "_place_speech", lambda *a: (noise.copy(), np.ones(M.N_FRAMES, bool), []))
@@ -152,8 +153,8 @@ def test_background_does_not_give_music_away(splits, monkeypatch):
     monkeypatch.setattr(M, "_place_music", lambda *a: (noise.copy(), 0, M.CLIP_SAMPLES, song, 0))
     shares = np.array([M.CONDITIONS[c].train_share for c in MIXES])
     levels = {"mix": [], "speech_only": []}
-    for index in range(300):
-        mixed = MIXES[int(np.searchsorted(np.cumsum(shares) / shares.sum(), (index + 0.5) / 300))]
+    for index in range(900):
+        mixed = MIXES[int(np.searchsorted(np.cumsum(shares) / shares.sum(), (index + 0.5) / 900))]
         for name, condition in (("mix", mixed), ("speech_only", "speech_only")):
             got = M.make_stems(splits, "train", condition, 0, index).meta["levels_dbfs"]
             levels[name].append([got["floor"] - got["speech"], got["noise"] - got["speech"]])
@@ -164,6 +165,43 @@ def test_background_does_not_give_music_away(splits, monkeypatch):
         auc = np.mean(b[:, None, column] > a[None, :, column])
         assert 0.42 < auc < 0.58
         assert np.allclose(np.percentile(a[:, column], [10, 50, 90]), np.percentile(b[:, column], [10, 50, 90]), atol=4)
+
+
+@pytest.mark.parametrize("split", ["train", "val"])
+def test_background_does_not_say_what_is_in_the_clip(splits, monkeypatch, split):
+    """Floor and noise, measured from the loudest source, must look the same in every kind of clip.
+
+    In the first version the floor was 40-55 dB below speech, but only 10-25 dB
+    below music or noise without speech. The model learned "clean background =
+    speech" and marked 88% of clean instrumental music as speech.
+    """
+    monkeypatch.setattr(M, "TRAIN_NOISE_CHANCE", 1.0)
+    monkeypatch.setattr(M, "CLIP_SAMPLES", M.SAMPLE_RATE)  # 1 s is enough for that, and quick
+    noise = np.random.default_rng(0).standard_normal(M.CLIP_SAMPLES)
+    monkeypatch.setattr(M, "_place_noise", lambda *a: (noise.copy(), []))
+    monkeypatch.setattr(M, "_place_speech", lambda *a: (noise.copy(), np.ones(M.N_FRAMES, bool), []))
+    monkeypatch.setattr(M, "_floor", lambda rng: noise.copy())
+    song = splits[split]["music"][0]
+    monkeypatch.setattr(M, "_place_music", lambda *a: (noise.copy(), 0, M.CLIP_SAMPLES, song, 0))
+    mixes = [c for c in MIXES if split == "train" or M.CONDITIONS[c].in_eval]
+    shares = np.array([M.CONDITIONS[c].train_share if split == "train" else 1.0 for c in mixes])
+    levels = {name: [] for name in ("mix", "music_quiet_alone", "music_normal_alone", "speech_only", "noise_only")}
+    for index in range(900):
+        mixed = mixes[int(np.searchsorted(np.cumsum(shares) / shares.sum(), (index + 0.5) / 900))]
+        for name in levels:
+            got = M.make_stems(splits, split, mixed if name == "mix" else name, 0, index).meta["levels_dbfs"]
+            loudest = max(got[k] for k in ("music", "speech", "noise") if k in got)
+            levels[name].append([got["floor"] - loudest, got.get("noise", 0) - loudest])
+    for name, values in levels.items():
+        a, b = np.array(levels["mix"]), np.array(values)
+        for column in (0, 1) if split == "train" and name != "noise_only" else (0,):
+            auc = np.mean((b[:, None, column] > a[None, :, column]) + 0.5 * (b[:, None, column] == a[None, :, column]))
+            assert 0.42 < auc < 0.58, name
+            assert np.allclose(np.percentile(a[:, column], [10, 50, 90]),
+                               np.percentile(b[:, column], [10, 50, 90]), atol=4), name
+    # From easy to hear to almost silent.
+    floors = np.concatenate([v for v in levels.values()])[:, 0]
+    assert (floors > -30).mean() > 0.15 and (floors < -50).mean() > 0.15
 
 
 def test_no_clipping_and_ratio_kept(splits, monkeypatch):
@@ -423,4 +461,4 @@ def test_command_line(splits, tmp_path):
     S.save_splits(splits, tmp_path / "splits.json")
     M.main(["freeze", "--split", "test", "--out", str(tmp_path / "test"), "--splits", str(tmp_path / "splits.json"),
             "--musan", splits["roots"]["musan"], "--librispeech", splits["roots"]["librispeech"], "--n", "1"])
-    assert len(M.load_frozen(tmp_path / "test")) == 6
+    assert len(M.load_frozen(tmp_path / "test")) == 7

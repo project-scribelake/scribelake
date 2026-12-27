@@ -21,7 +21,11 @@ import numpy as np
 
 MUSIC, SPEECH = 0, 1  # column order everywhere
 MUSIC_CONDITIONS = ("music_louder", "music_equal", "music_much_quieter", "music_quiet_alone")
-ALL_CONDITIONS = MUSIC_CONDITIONS + ("speech_only", "noise_only")
+MUSIC_ALONE = ("music_quiet_alone", "music_normal_alone")  # nobody talks in these clips
+# Normal music alone is easy to hear, so it is not one of the four conditions the
+# music threshold and the best checkpoint are chosen on. It shows false speech.
+WITH_MUSIC = MUSIC_CONDITIONS + ("music_normal_alone",)
+ALL_CONDITIONS = WITH_MUSIC + ("speech_only", "noise_only")
 TIE = 1e-9  # F1 values (0-100) closer than this are equal; only rounding differs
 
 
@@ -72,16 +76,28 @@ def clip_counts(scores, labels, threshold: float, keep=None) -> np.ndarray:
                      (~found & labels & keep).sum(1), (~found & ~labels & keep).sum(1)], axis=1)
 
 
-def speech_keep(labels) -> np.ndarray:
-    """Frames that count for speech F1: all, except "music on, nobody talking".
+def speech_keep(labels, sung=None) -> np.ndarray:
+    """Frames that count for speech F1: all, except "a sung song plays, nobody talks".
 
-    A song may have singing there, and "is singing speech?" has no clear answer
-    (training masks it too). The labels do not say which songs have singing, so
-    all such frames are left out. The price: speech F1 does not show a model
-    that mistakes music for speech. Input [..., 2], output [...].
+    "Is singing speech?" has no clear answer (training masks it too). Music
+    without singing is clearly not speech, so there every frame counts.
+
+    labels [n_clips, frames, 2]. sung: one bool per clip, True if its song has
+    singing. Without it, any song may be sung, and all such frames are left out.
+    The price is then that a model that mistakes music for speech looks fine.
     """
     labels = np.asarray(labels).astype(bool)
-    return ~(labels[..., MUSIC] & ~labels[..., SPEECH])
+    unclear = labels[..., MUSIC] & ~labels[..., SPEECH]
+    if sung is not None:
+        unclear &= np.asarray(sung, dtype=bool)[:, None]
+    return ~unclear
+
+
+def false_speech_counts(scores, labels, threshold: float) -> np.ndarray:
+    """Per clip (0, fp, 0, tn): the time with music and nobody talking, and how much of it is marked as speech."""
+    labels = np.asarray(labels).astype(bool)
+    return clip_counts(np.asarray(scores)[..., SPEECH], labels[..., SPEECH], threshold,
+                       labels[..., MUSIC] & ~labels[..., SPEECH])
 
 
 # ------------------------------------------------------------------- thresholds
@@ -135,7 +151,7 @@ def choose_threshold(scores_by_condition: Dict[str, np.ndarray],
                              np.asarray(labels_by_condition[c])[..., MUSIC]) for c in conditions])
 
 
-def choose_speech_threshold(scores_by_condition, labels_by_condition) -> float:
+def choose_speech_threshold(scores_by_condition, labels_by_condition, sung_by_condition=None) -> float:
     """Speech threshold with the highest speech F1, all conditions pooled.
 
     Speech has its own output, so it needs its own threshold. Same exact search
@@ -143,7 +159,7 @@ def choose_speech_threshold(scores_by_condition, labels_by_condition) -> float:
     """
     s, y = [], []
     for c in scores_by_condition:
-        keep = speech_keep(labels_by_condition[c])
+        keep = speech_keep(labels_by_condition[c], sung_by_condition and sung_by_condition[c])
         s.append(np.asarray(scores_by_condition[c])[..., SPEECH][keep])
         y.append(np.asarray(labels_by_condition[c])[..., SPEECH][keep])
     return _best_threshold([(np.concatenate(s), np.concatenate(y))])
@@ -261,16 +277,21 @@ def paired_bootstrap_ci(before_counts, after_counts, groups: Optional[Sequence],
 # ---------------------------------------------------------------------- summary
 
 def summarise(scores_by_condition: Dict[str, np.ndarray], labels_by_condition: Dict[str, np.ndarray],
-              threshold: Optional[float] = None, speech_threshold: Optional[float] = None) -> dict:
+              threshold: Optional[float] = None, speech_threshold: Optional[float] = None,
+              sung_by_condition: Optional[Dict[str, np.ndarray]] = None) -> dict:
     """The few numbers training looks at after each validation.
 
-    scores/labels: {condition: [n_clips, 1001, 2]} with all six frozen conditions.
+    scores/labels: {condition: [n_clips, 1001, 2]} with all frozen conditions.
+    sung: {condition: one bool per clip}, does its song have singing? See speech_keep.
     A threshold that is not given is chosen on this same data, which is right
     for validation. For test data ALWAYS pass both thresholds.
 
     Returns {"threshold", "speech_threshold", "mean_music_f1",
              "music_f1": {condition: F1}, "speech_only_false_alarm_pct",
-             "noise_only_false_alarm_pct", "speech_f1"}, all plain floats.
+             "noise_only_false_alarm_pct", "speech_f1", "music_as_speech_pct"}, all
+    plain floats. The last one is the % of the time with music without singing,
+    playing alone, that was marked as speech; None if `sung` is not given or
+    there is no such song.
     """
     _need(scores_by_condition, ALL_CONDITIONS)
     _need(labels_by_condition, ALL_CONDITIONS)
@@ -279,11 +300,17 @@ def summarise(scores_by_condition: Dict[str, np.ndarray], labels_by_condition: D
     if threshold is None:
         threshold = choose_threshold(scores, labels)
     if speech_threshold is None:
-        speech_threshold = choose_speech_threshold(scores, labels)
+        speech_threshold = choose_speech_threshold(scores, labels, sung_by_condition)
 
     music = {c: counts(scores[c][..., MUSIC], labels[c][..., MUSIC], threshold) for c in ALL_CONDITIONS}
     speech = np.sum([clip_counts(scores[c][..., SPEECH], labels[c][..., SPEECH], speech_threshold,
-                                 speech_keep(labels[c])).sum(0) for c in ALL_CONDITIONS], axis=0)
+                                 speech_keep(labels[c], sung_by_condition and sung_by_condition[c])).sum(0)
+                     for c in ALL_CONDITIONS], axis=0)
+    false_speech = None
+    if sung_by_condition is not None:
+        plain = np.sum([false_speech_counts(scores[c], labels[c], speech_threshold)[
+            ~np.asarray(sung_by_condition[c], dtype=bool)].sum(0) for c in MUSIC_ALONE], axis=0)
+        false_speech = false_alarm_pct(plain[1], plain[3]) if plain.sum() else None
     music_f1 = {c: f1(*music[c][:3]) for c in MUSIC_CONDITIONS}
     return {
         "threshold": float(threshold),
@@ -293,4 +320,5 @@ def summarise(scores_by_condition: Dict[str, np.ndarray], labels_by_condition: D
         "speech_only_false_alarm_pct": false_alarm_pct(music["speech_only"][1], music["speech_only"][3]),
         "noise_only_false_alarm_pct": false_alarm_pct(music["noise_only"][1], music["noise_only"][3]),
         "speech_f1": f1(*speech[:3]),
+        "music_as_speech_pct": false_speech,
     }

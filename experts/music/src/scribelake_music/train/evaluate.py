@@ -1,10 +1,10 @@
 """Score one checkpoint on the frozen sets and save the result as JSON.
 
     python -m scribelake_music.train.evaluate --checkpoint <file> \
-        --val data/frozen/val --test data/frozen/test --out runs/baseline.json
+        --val data/frozen2/val --test data/frozen2/test --out runs/baseline2.json
     python -m scribelake_music.train.evaluate --checkpoint <ours> \
-        --val data/frozen/val --test data/frozen/test --out runs/ours.json \
-        --baseline-json runs/baseline.json
+        --val data/frozen2/val --test data/frozen2/test --out runs/ours.json \
+        --baseline-json runs/baseline2.json
 
 Works for the original PANNs file and for our fine-tuned files, in exactly the
 same way (float32, no autocast, no smoothing).
@@ -113,6 +113,7 @@ class ScoredSet:
     labels: Dict[str, np.ndarray]           # bool [n, 1001, 2]
     groups: Dict[str, List[Optional[str]]]  # music group of each clip
     clips: Dict[str, List[str]]             # file name of each clip
+    sung: Dict[str, np.ndarray]             # bool [n]: does the song of the clip have singing?
 
 
 def load_set(folder) -> list:
@@ -123,7 +124,7 @@ def load_set(folder) -> list:
     if found != set(M.ALL_CONDITIONS):
         raise ValueError(f"{folder}: expected conditions {sorted(M.ALL_CONDITIONS)}, found {sorted(found)}")
     for c in clips:
-        if c.condition in M.MUSIC_CONDITIONS and c.music_group is None:
+        if c.condition in M.WITH_MUSIC and c.music_group is None:
             raise ValueError(f"{c.path}: a music clip without music_group cannot be resampled by music")
     return clips
 
@@ -148,13 +149,14 @@ def score_set(detector, clips: list, batch_size: int, device: str) -> ScoredSet:
     scores = np.concatenate([run_detector(detector, np.stack([c.audio() for c in clips[i:i + batch_size]]), device)
                              for i in range(0, len(clips), batch_size)])
 
-    result = ScoredSet({}, {}, {}, {})
+    result = ScoredSet({}, {}, {}, {}, {})
     for name in M.ALL_CONDITIONS:
         rows = [i for i, c in enumerate(clips) if c.condition == name]
         result.scores[name] = scores[rows]
         result.labels[name] = np.stack([np.asarray(clips[i].frames, bool) for i in rows])
         result.groups[name] = [clips[i].music_group for i in rows]
         result.clips[name] = [Path(clips[i].path).name for i in rows]
+        result.sung[name] = np.array([bool(clips[i].meta["has_vocals"]) for i in rows])
     return result
 
 
@@ -178,7 +180,7 @@ def choose_operating_point(val: ScoredSet, baseline_false_alarm_pct: Optional[fl
         matched = M.threshold_for_false_alarms(val.scores["speech_only"][..., M.MUSIC],
                                                val.labels["speech_only"][..., M.MUSIC],
                                                baseline_false_alarm_pct, start=music)
-    return OperatingPoint(music, M.choose_speech_threshold(val.scores, val.labels), matched)
+    return OperatingPoint(music, M.choose_speech_threshold(val.scores, val.labels, val.sung), matched)
 
 
 # ---------------------------------------------------------------------- results
@@ -193,7 +195,9 @@ def _measure(c: np.ndarray, groups, seed: int, statistic: str) -> dict:
 def results_for(data: ScoredSet, point: OperatingPoint, seed: int) -> Tuple[dict, dict]:
     """(results, per-clip counts) of one set at fixed thresholds.
 
-    Row names: the six conditions, "speech" (all conditions pooled), and
+    Row names: the seven conditions, "speech" (all conditions pooled),
+    "music_as_speech" and "singing_as_speech" (songs without and with singing,
+    playing alone: how much of the time was marked as speech), and
     "matched/<condition>" for the second operating point.
     """
     rows, per_clip = {}, {}
@@ -207,13 +211,22 @@ def results_for(data: ScoredSet, point: OperatingPoint, seed: int) -> Tuple[dict
             continue
         for name in M.ALL_CONDITIONS:
             c = M.clip_counts(data.scores[name][..., M.MUSIC], data.labels[name][..., M.MUSIC], threshold)
-            statistic = "f1" if name in M.MUSIC_CONDITIONS else "false_alarm"
+            statistic = "f1" if name in M.WITH_MUSIC else "false_alarm"
             add(prefix + name, c, data.groups[name], statistic, data.clips[name])
 
     speech = np.concatenate([M.clip_counts(data.scores[n][..., M.SPEECH], data.labels[n][..., M.SPEECH],
-                                           point.speech, M.speech_keep(data.labels[n])) for n in M.ALL_CONDITIONS])
+                                           point.speech, M.speech_keep(data.labels[n], data.sung[n]))
+                             for n in M.ALL_CONDITIONS])
     names = [f"{n}/{clip}" for n in M.ALL_CONDITIONS for clip in data.clips[n]]
     add("speech", speech, [None] * len(names), "f1", names)
+
+    alone = np.concatenate([M.false_speech_counts(data.scores[n], data.labels[n], point.speech) for n in M.MUSIC_ALONE])
+    sung = np.concatenate([data.sung[n] for n in M.MUSIC_ALONE])
+    names = [(f"{n}/{clip}", group) for n in M.MUSIC_ALONE for clip, group in zip(data.clips[n], data.groups[n])]
+    for row, wanted in (("music_as_speech", ~sung), ("singing_as_speech", sung)):
+        if wanted.any():
+            chosen = [names[i] for i in np.flatnonzero(wanted)]
+            add(row, alone[wanted], [group for _, group in chosen], "false_alarm", [clip for clip, _ in chosen])
     return rows, per_clip
 
 
@@ -249,7 +262,7 @@ def _cell(row: Optional[dict], sign: str = "") -> str:
 def format_table(before: dict, after: Optional[dict] = None, changes: Optional[dict] = None) -> str:
     """The before/after table of issue #7 as markdown. Without `after`, it stays blank."""
     def line(title, metric, name, after_name=None):
-        b = before["test"]["results"][name]
+        b = before["test"]["results"].get(name)
         key = after_name or name
         a = after["test"]["results"].get(key) if after else None
         return f"| {title} | {metric} | {_cell(b)} | {_cell(a)} | {_cell((changes or {}).get(key), '+')} |"
@@ -263,6 +276,9 @@ def format_table(before: dict, after: Optional[dict] = None, changes: Optional[d
     lines += [line(TITLES[c], "music F1", c) for c in M.MUSIC_CONDITIONS]
     lines += [OPENBMAT_BLANK,
               line("False alarms, speech only", "% of time", "speech_only"),
+              line("Music without singing, alone: marked as speech", "% of time", "music_as_speech"),
+              line("*Extra:* songs with singing, alone: marked as speech", "% of time", "singing_as_speech"),
+              line("*Extra:* normal music alone", "music F1", "music_normal_alone"),
               f"| *Extra:* mean of the four music rows | music F1 | {mean(before)} | {mean(after)} | |",
               line("*Extra:* false alarms, noise only", "% of time", "noise_only"),
               line("*Extra:* speech", "speech F1", "speech")]
@@ -270,7 +286,7 @@ def format_table(before: dict, after: Optional[dict] = None, changes: Optional[d
               for c in M.MUSIC_CONDITIONS]
     lines += [line("*Extra, matched false alarms:* speech only", "% of time", "speech_only", "matched/speech_only"),
               "",
-              "Brackets: 95% interval, resampled by music group (by clip for false alarms and speech).",
+              "Brackets: 95% interval, resampled by music group (by clip where there is no music, and for speech F1).",
               "Matched false alarms: the After threshold is raised until its validation speech-only "
               "false alarms are no higher than Before's."]
     return "\n".join(lines)
@@ -389,7 +405,7 @@ def evaluate(checkpoint, val_dir, test_dir, out, baseline_json=None, batch_size:
     }
     for split, data in (("val", val), ("test", test)):
         rows, per_clip = results_for(data, point, seed)
-        result[split] = {"summary": M.summarise(data.scores, data.labels, point.music, point.speech),
+        result[split] = {"summary": M.summarise(data.scores, data.labels, point.music, point.speech, data.sung),
                          "results": rows, "per_clip": per_clip}
     if baseline:
         result["baseline"] = {"path": str(baseline_json), "sha256": sha256(baseline_json),

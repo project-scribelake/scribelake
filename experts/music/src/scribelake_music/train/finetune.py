@@ -1,7 +1,7 @@
 """Fine-tune PANNs CNN14 to say when music and when speech is playing.
 
-    python -m scribelake_music.train.finetune --out runs/ft1                 # full run
-    python -m scribelake_music.train.finetune --out runs/ft1 --resume        # go on after a stop
+    python -m scribelake_music.train.finetune --out runs/ft2                 # full run
+    python -m scribelake_music.train.finetune --out runs/ft2 --resume        # go on after a stop
     python -m scribelake_music.train.finetune --out runs/mem --max-steps 20 --no-val   # memory test
 
 One step = one weight update, made from batch-size * grad-accum clips.
@@ -11,8 +11,9 @@ Rules that keep the result honest
 * The test set is never opened. A frozen set that is not "val" is refused, and so
   is a val set made from another splits file (its songs could be in training).
 * Step 0 is the original PANNs. The best checkpoint is the one with the highest
-  mean music F1 on validation among those with no more false alarms on speech
-  than step 0. If there is none, no best.pt is written and we say so.
+  mean music F1 on validation among those that are no worse than step 0 in two
+  things: false alarms on speech, and speech F1 (which counts speech "heard" in
+  music without singing). If there is none, no best.pt is written and we say so.
 * --max-steps is also the length of the learning-rate schedule, so a resumed run
   must use the same value. To stop early on purpose, use --stop-after-steps.
 
@@ -141,8 +142,9 @@ def train_step(model: MusicSpeechDetector, micro_batches: Sequence[Dict[str, Ten
 # ------------------------------------------------------------------ best so far
 
 def is_new_best(summary: dict, baseline: dict, best: Optional[dict]) -> bool:
-    """Does this validation beat the best so far, without more false alarms than step 0?"""
-    if summary["speech_only_false_alarm_pct"] > baseline["speech_only_false_alarm_pct"]:
+    """Does this validation beat the best so far, without being worse than step 0 on speech?"""
+    if summary["speech_only_false_alarm_pct"] > baseline["speech_only_false_alarm_pct"] \
+            or summary["speech_f1"] < baseline["speech_f1"]:
         return False
     return best is None or summary["mean_music_f1"] > best["mean_music_f1"]
 
@@ -302,7 +304,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--splits", type=Path, default=ROOT / "data/splits.json")
     p.add_argument("--musan", type=Path, help="replaces the dataset folder stored in the splits file")
     p.add_argument("--librispeech", type=Path, help="replaces the dataset folder stored in the splits file")
-    p.add_argument("--val-set", type=Path, default=ROOT / "data/frozen/val", help="frozen validation folder")
+    p.add_argument("--val-set", type=Path, default=ROOT / "data/frozen2/val", help="frozen validation folder")
     p.add_argument("--no-val", action="store_true", help="no validation and no best.pt, for a memory test")
     p.add_argument("--batch-size", type=int, default=16)
     p.add_argument("--grad-accum", type=int, default=1, help="micro-batches per step")
@@ -417,8 +419,8 @@ def run(a: argparse.Namespace) -> dict:
         elif step == 0:
             note = "no training step yet"
         else:
-            note = ("NO CHECKPOINT QUALIFIES: every one so far has more false alarms on speech than the "
-                    "original PANNs. best.pt was not written.")
+            note = ("NO CHECKPOINT QUALIFIES: every one so far has more false alarms on speech, or a lower "
+                    "speech F1, than the original PANNs. best.pt was not written.")
         result = {**info, "step": step, "finished": step == a.max_steps, "best": best, "best_note": note,
                   "timing": timing(history["steps"], history["sessions"]), "peak_gpu_memory": memory,
                   "train_seconds": history["seconds"], "sessions_started_at_step": history["sessions"],
@@ -445,14 +447,16 @@ def run(a: argparse.Namespace) -> dict:
         model.eval()
         scored = E.score_set(model, val_clips, a.batch_size, a.device)
         model.train()
-        row = {"step": step, **M.summarise(scored.scores, scored.labels)}
+        row = {"step": step, **M.summarise(scored.scores, scored.labels, sung_by_condition=scored.sung)}
         history["val"].append(row)
         # Step 0 is the original itself: the reference, never a candidate.
         new_best = step > 0 and is_new_best(row, history["val"][0], history["best"])
         if new_best:
             history["best"] = row
+        false_speech = row["music_as_speech_pct"]
         print(f"step {step}  val: mean music F1 {row['mean_music_f1']:.2f}  "
               f"false alarms on speech {row['speech_only_false_alarm_pct']:.2f}%  "
+              f"music marked as speech {'n/a' if false_speech is None else f'{false_speech:.2f}%'}  "
               f"speech F1 {row['speech_f1']:.2f}{'  (original PANNs)' if step == 0 else ''}"
               f"{'  new best' if new_best else ''}", flush=True)
 
