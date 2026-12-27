@@ -18,6 +18,9 @@ dependencies = [
 dev = ["pytest"]
 # The original PANNs code, used only in tests to check our model against.
 reference = ["panns-inference", "torchlibrosa", "librosa"]
+# Block 2, the splitter: pretrained Demucs (Meta, MIT). Weights go to data/demucs/.
+# demucs 4.1 needs no torchaudio, so it keeps the installed torch as it is.
+split = ["demucs>=4.1", "huggingface-hub", "safetensors", "pyyaml"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
