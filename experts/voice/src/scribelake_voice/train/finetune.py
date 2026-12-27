@@ -105,18 +105,20 @@ def compute_loss(model: Whisper, mel: torch.Tensor, inputs: torch.Tensor, target
 
 
 def compute_losses(model: Whisper, batch: TrainBatch, ctc_weight: float = 0.0,
-                   tag_weight: float = 0.0) -> Dict[str, torch.Tensor]:
+                   tag_weight: float = 0.0, heads_only: bool = False) -> Dict[str, torch.Tensor]:
     """{"loss": what we train on}, plus its parts when there is more than one.
 
     With a weight: loss = text_loss + ctc_weight * ctc_loss + tag_weight * tag_loss. All
     read the same encoder output, so the encoder runs once. To compare with a run without
     added heads on the same clips, compare this run's text_loss with that run's loss.
+    heads_only: the text cannot change, so the decoder does not run and there is no text_loss.
     """
     if not (ctc_weight or tag_weight):
         return {"loss": compute_loss(model, batch.mel, batch.inputs, batch.targets)}
     features = model.encoder(batch.mel)
-    parts = {"text_loss": compute_loss(model, batch.mel, batch.inputs, batch.targets, features)}
-    loss = parts["text_loss"]
+    parts = {} if heads_only else {
+        "text_loss": compute_loss(model, batch.mel, batch.inputs, batch.targets, features)}
+    loss = parts.get("text_loss", 0.0)
     if ctc_weight:
         parts["ctc_loss"] = ctc_loss(char_log_probs(model.ctc_head, features), batch.texts)
         loss = loss + ctc_weight * parts["ctc_loss"]
@@ -228,13 +230,13 @@ def lr_at(step: int, max_steps: int, warmup: int, base_lr: float) -> float:
 
 @torch.no_grad()
 def validate(model, batches: list, device: str, amp_ctx, ctc_weight: float = 0.0,
-             tag_weight: float = 0.0) -> Dict[str, float]:
+             tag_weight: float = 0.0, heads_only: bool = False) -> Dict[str, float]:
     model.eval()
     totals = {"loss": 0.0}
     for batch in batches:
         batch = batch.to(device)
         with amp_ctx():
-            for name, part in compute_losses(model, batch, ctc_weight, tag_weight).items():
+            for name, part in compute_losses(model, batch, ctc_weight, tag_weight, heads_only).items():
                 totals[name] = totals.get(name, 0.0) + part.item()
     model.train()
     return {name: total / max(len(batches), 1) for name, total in totals.items()}
@@ -264,6 +266,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tag-weight", type=float, default=0.0,
                    help="add a speech/music/noise tag head with this loss weight (0 = no head)")
     p.add_argument("--tag-lr", type=float, default=1e-3, help="learning rate of the tag head, which starts untrained")
+    p.add_argument("--heads-only", action="store_true",
+                   help="train only the CTC and tag heads and keep the rest of --base exactly as it is")
     p.add_argument("--length-mode", default="fixed30", choices=["fixed30", "variable"])
     p.add_argument("--length-range", type=float, nargs=2, default=(2.0, 60.0), metavar=("MIN_S", "MAX_S"))
     p.add_argument("--positions", default="abs", choices=["abs", "rope"],
@@ -289,6 +293,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> dict:
     a = build_parser().parse_args(argv)
+    if a.heads_only and not (a.ctc_weight or a.tag_weight):
+        raise SystemExit("--heads-only needs --ctc-weight or --tag-weight: there is nothing else to train")
+    if a.heads_only and a.positions == "rope":
+        raise SystemExit("--heads-only keeps the model as it is, and --positions rope would change it")
     use_full_speed()
     device = ("cuda" if torch.cuda.is_available() else "cpu") if a.device == "auto" else a.device
     torch.manual_seed(a.seed)
@@ -307,6 +315,10 @@ def main(argv=None) -> dict:
     base_mix = model.arch.rope_mix  # above 0 only if --base is already (partly) rotary: never go back
     model.encoder.variable_length = a.length_mode == "variable"
     model.encoder.freeze_layers(a.freeze_encoder_layers)
+    if a.heads_only:
+        model.requires_grad_(False)
+        for name in added_lr:
+            getattr(model, name).requires_grad_(True)
     model.encoder.use_fast_attention()  # same output, far less memory on long clips
     model.to(device).train()
     tok = get_tokenizer()
@@ -334,7 +346,7 @@ def main(argv=None) -> dict:
     # An added layer starts untrained, so it needs a much higher learning rate than the rest.
     names = tuple(f"{name}." for name in added_lr)
     pretrained = [p for name, p in model.named_parameters() if p.requires_grad and not name.startswith(names)]
-    groups = [{"params": pretrained, "base_lr": a.lr}]
+    groups = [{"params": pretrained, "base_lr": a.lr}] if pretrained else []  # none with --heads-only
     groups += [{"params": list(getattr(model, name).parameters()), "base_lr": lr} for name, lr in added_lr.items()]
     opt = torch.optim.AdamW(groups, lr=a.lr, weight_decay=0.01)
     warmup = a.warmup_steps if a.warmup_steps is not None else max(1, a.max_steps // 10)
@@ -349,7 +361,7 @@ def main(argv=None) -> dict:
 
     ckpt_path, state_path = out / "model.pt", out / "state.pt"
     meta = {"length_mode": a.length_mode, "freeze_encoder_layers": a.freeze_encoder_layers,
-            "max_steps": a.max_steps}
+            "max_steps": a.max_steps, **({"heads_only": True, "base": a.base} if a.heads_only else {})}
     metrics = {"args": vars(a), "device": device, "train": [], "val": []}
     # step = finished steps, data_seconds = time spent waiting for audio (part of seconds)
     progress = {"step": 0, "seconds": 0.0, "data_seconds": 0.0, "loss_sum": 0.0, "loss_n": 0}
@@ -378,7 +390,7 @@ def main(argv=None) -> dict:
     # The same validation clips every time, so prepare them once.
     val_set = [batch_to_tensors(val_b.build(10_000_000 + i), tok, model) for i in range(a.val_batches)] if val_b else []
     if val_b is not None and progress["step"] == 0:
-        first_val = validate(model, val_set, device, amp_ctx, a.ctc_weight, a.tag_weight)
+        first_val = validate(model, val_set, device, amp_ctx, a.ctc_weight, a.tag_weight, a.heads_only)
         metrics["val"].append({"step": 0, **first_val})
         print(f"step 0  val_{show(first_val)}", flush=True)
 
@@ -393,7 +405,7 @@ def main(argv=None) -> dict:
             batch = next(batches).to(device)
             progress["data_seconds"] += time.time() - t_data
             with amp_ctx():
-                parts = compute_losses(model, batch, a.ctc_weight, a.tag_weight)
+                parts = compute_losses(model, batch, a.ctc_weight, a.tag_weight, a.heads_only)
             scaler.scale(parts["loss"] / a.grad_accum).backward()
             for name, part in parts.items():
                 value = part.item()
@@ -418,7 +430,7 @@ def main(argv=None) -> dict:
             progress.update({f"{name}_sum": 0.0 for name in parts}, loss_n=0)
         if done % a.eval_every == 0 or last:
             if val_b is not None:
-                v = validate(model, val_set, device, amp_ctx, a.ctc_weight, a.tag_weight)
+                v = validate(model, val_set, device, amp_ctx, a.ctc_weight, a.tag_weight, a.heads_only)
                 metrics["val"].append({"step": done, **v})
                 print(f"step {done}  val_{show(v)}", flush=True)
             save_checkpoint(model, ckpt_path, {**meta, "step": done})  # step < max_steps: not finished

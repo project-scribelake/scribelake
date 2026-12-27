@@ -190,7 +190,41 @@ def test_run_g_is_e_plus_f_plus_d(ds, base, tmp_path, monkeypatch):
     assert again["val"][0]["tag_loss"] == results["g"]["val"][-1]["tag_loss"]
 
 
-@pytest.mark.parametrize("flags", [TAG_FLAGS, ALL_FLAGS])
+HEADS_ONLY = [*TAG_FLAGS, "--ctc-weight", "0.3", "--heads-only"]
+
+
+def test_heads_only_keeps_everything_else_exactly_as_it_was(ds, base, tmp_path):
+    """The heads of --base go on training. Every other weight stays the same to the last bit, so the text does too."""
+    start = load_whisper(base, arch=ArchOptions(tag_head=True, ctc_head=True))
+    save_checkpoint(start, tmp_path / "start.pt")
+    both = run(ds, tmp_path / "start.pt", tmp_path / "both", *TAG_FLAGS, "--ctc-weight", "0.3")
+    m = run(ds, tmp_path / "start.pt", tmp_path / "heads", *HEADS_ONLY, "--ctc-lr", "1e-2", "--tag-lr", "1e-2")
+
+    before, after = start.state_dict(), load_whisper(tmp_path / "heads" / "model.pt").state_dict()
+    assert set(before) == set(after)
+    changed = {k for k in before if not torch.equal(before[k], after[k])}
+    assert changed == {"ctc_head.weight", "ctc_head.bias", "tag_head.weight", "tag_head.bias"}
+    # The heads learn at their own rates: Adam moves a weight by about its rate per step. The log shows that rate.
+    assert all((after[k] - before[k]).abs().max().item() > 5e-3 for k in changed)
+    assert m["train"][0]["lr"] == pytest.approx(finetune.lr_at(2, 4, 1, 1e-2))
+    # Same clips and same first losses as when everything trains, only without the text loss.
+    assert set(m["val"][0]) == {"step", "loss", "ctc_loss", "tag_loss"}
+    for part in ("ctc_loss", "tag_loss"):
+        assert m["val"][0][part] == both["val"][0][part]
+    for row in m["train"] + m["val"]:
+        assert row["loss"] == pytest.approx(0.3 * row["ctc_loss"] + 0.1 * row["tag_loss"], abs=1e-6)
+    meta = torch.load(tmp_path / "heads" / "model.pt", weights_only=True)["meta"]
+    assert meta["heads_only"] is True and meta["base"] == str(tmp_path / "start.pt")
+
+
+def test_heads_only_refuses_what_makes_no_sense(ds, base, tmp_path):
+    with pytest.raises(SystemExit, match="nothing else to train"):
+        run(ds, base, tmp_path / "x", "--heads-only")
+    with pytest.raises(SystemExit, match="would change it"):
+        run(ds, base, tmp_path / "x", *HEADS_ONLY, "--positions", "rope")
+
+
+@pytest.mark.parametrize("flags", [TAG_FLAGS, ALL_FLAGS, HEADS_ONLY])
 def test_stopped_run_with_tags_continues_exactly(ds, base, tmp_path, monkeypatch, flags):
     whole = run(ds, base, tmp_path / "whole", *flags)
     real, calls = finetune.compute_losses, []
