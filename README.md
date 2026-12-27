@@ -10,7 +10,7 @@ It looks for three kinds of violations:
 
 A swappable **policy profile** (YouTube, or another platform) maps each finding to an action: **flag**, **warn** or **allow**.
 
-> Status: early design. Tech choices below are suggestions, not decisions. Items marked **Open** are not yet settled.
+> Status: early design. The voice expert is built and trained. Tech choices below are suggestions, not decisions. Items marked **Open** are not yet settled.
 
 ## How it works
 
@@ -22,7 +22,7 @@ Three independent models, each useful on its own:
 
 | Expert | Input | Output |
 |---|---|---|
-| Voice | Audio | Speech-to-text transcript with word-level timestamps |
+| [Voice](experts/voice/README.md) | Audio | Speech-to-text transcript with the start, end and confidence of every word, and where there is speech, music or noise |
 | Lips | Video frames | Lip-reading text (video-to-text) |
 | Music | Audio | When music plays (even under speech), labelled FREE / RISKY / UNKNOWN, with a free alternative |
 
@@ -57,6 +57,22 @@ Every finding, from any layer, is stored in one shared record shape:
 ## Architecture
 
 ![ScribeLake architecture diagram](docs/architecture.png)
+
+## Try the voice expert
+
+You need Python 3.10+ and `ffmpeg`. `pip` installs the other packages, including OpenAI's `openai-whisper`, which we use for the tokenizer.
+
+```bash
+cd experts/voice
+python -m venv .venv
+# Windows: .venv\Scripts\activate        Linux/Mac: source .venv/bin/activate
+pip install -e .
+python -m scribelake_voice.transcribe read my_video.mp4 --checkpoint runs/G/model.pt --out my_video.json
+```
+
+The trained model (290 MB) is not in git. Ask the team for `model.pt` and `voice.json`, and put both in `experts/voice/runs/G`.
+
+Over our 7 short tests, most of them with music or noise, it makes 13% fewer word errors than OpenAI's Whisper `base.en`. On clean speech it is about the same. All results and limits are in the [voice expert's README](experts/voice/README.md).
 
 ## Research contributions
 
