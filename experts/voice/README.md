@@ -269,6 +269,32 @@ A first small test after everything else: three public-domain NASA videos from W
 - **G wrote nothing for Kennedy's speech** and for "Godspeed, John Glenn", but reported both places in `unwritten`. When we forced it to write, much of the text was invented.
 - Only two of the videos contain speech, so the size of the gap is uncertain.
 
+### Mixing G with `base.en`
+
+Averaging the weights of a fine-tuned model with those of the original can bring back what the fine-tuning lost. It is a published technique (WiSE-FT) and needs no training. We mixed all 245 shared weight tensors. The word-time head and the tag head exist only in G and were kept unchanged. The rule for choosing a mix was written down before the first result: the lowest errors relative to `base.en`, averaged over `dev-clean` and the first group of videos, as long as speech F1 stays at 0.95 or more and word starts stay within 5 points of G's.
+
+| | `base.en` | 25% G | 50% G | 75% G | G |
+|---|---|---|---|---|---|
+| `dev-clean`, 7 short conditions together (WER) | 13.16 | 11.97 | 11.29 | 10.75 | 10.72 |
+| 6 real videos used for choosing, 1816 words (WER) | 15.09 | 15.42 | 17.73 | 19.99 | 23.90 |
+| Tags on `dev-clean`: speech F1 | no tags | 0.884 | 0.929 | 0.962 | 0.975 |
+| Word starts within 50 ms, `dev-clean` | not measured here | 94.2% | 94.3% | 93.3% | 92.8% |
+| Words written in 40 clips without speech | not measured here | 241 | 81 | 37 | 39 |
+| The rule's score (`base.en` = 1, lower is better) | 1.00 | 0.97 | 1.02 | 1.07 | 1.20 |
+
+On all videos `base.en` reads with OpenAI's long method and retries, G and the mixes with `VoiceExpert`, so those gaps contain the reading method too. Two of the 6 choosing videos are the ones from the section above, where G's result was already known.
+
+The 25% mix has the lowest score, but its tags fail the rule, probably because the tag head was trained on G's encoder. So the rule picks 75%, although by the same score that mix is worse than plain `base.en`. That mix was then checked once on 5 other captioned videos that no model had read before:
+
+| 5 unseen videos, 1638 words | `base.en` | 75% G | G |
+|---|---|---|---|
+| WER together | **5.25** | 8.42 | 10.50 |
+
+- **Mixing helps, but not enough.** Against the captions, the 75% mix beats G on all 5 unseen videos and is behind `base.en` on all 5, on two of them by a single word. We did not make it the new model.
+- **One caption file has a gap.** In one video the captions miss a spoken sentence of 15 words. G and the mix wrote it, `base.en` skipped it. With that sentence counted, the mix is ahead of `base.en` on that video, and the totals are 6.1 / 7.4 / 9.5. We found this after seeing the results and did not check the other captions against the sound, so the table keeps the original numbers.
+- With 25% or 50% G, "SpaceX" is written right 6 times, as often as with `base.en`. With 75% it is right once, with G never. All 6 are in one video.
+- 11 videos are still a small test. Two more were left out: one has on-screen text as captions, not speech, and in the other every caption line is repeated (dropped before any model read it).
+
 ### Before training
 
 **Baseline (OpenAI's `base.en`, unchanged).** Small CPU test on 20 LibriSpeech sentences only, so treat as a first look:
@@ -297,7 +323,8 @@ Choose any later change on `dev-clean`: `test-clean` has now been used.
 
 ## Still open
 
-- Better text on real videos: average G's weights with `base.en`'s (no training needed), or train again with modern speech added. And a larger test with real videos.
+- Better text on real videos: train again with modern speech added. And a larger test with real videos.
+- Train only the word-time and tag heads again on the 25% mix (see "Mixing G with `base.en`"). Its text is about as good as `base.en`'s on the choosing videos and better on `dev-clean`, but it also writes words when nobody speaks, which new heads alone do not fix. It needs new unseen videos for a last check.
 - A passage written twice in a row, and quiet noise behind speech.
 - Issue #2 evaluation: WER and timestamp error on about 70 LibriSpeech clips. Timestamp error needs reference word times, which LibriSpeech does not include.
 - Save the encoder's internal features with timestamps, for the core.
