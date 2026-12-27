@@ -136,14 +136,31 @@ To choose settings, use `dev-clean`, `data/music-val` and `data/noise-val` inste
 The original `base.en` is added automatically as the first column ("baseline"). Columns are labelled by the checkpoint's folder name. Two things to know when reading the table:
 
 - **Short clips:** compare each model in the way it was trained. `base.en` and A expect clips padded to 30 s; without padding `base.en` often repeats itself.
-- **Long clips:** the fair number to beat is `base.en` in the row "OpenAI long method". It moves a 30 s window along the audio, as OpenAI's own package does. Our result is the row "in 30s pieces". The row "length 60s" reads the clip in one pass, which was worse in all our runs. Ignore "OpenAI long method" for the fine-tuned models: it needs time marks, which we do not train, so they often repeat themselves there.
+- **Long clips:** the fair number to beat is `base.en` in the row "OpenAI long method". It moves a 30 s window along the audio, as OpenAI's own package does. Our result is the row "in 30s pieces". This row cuts exactly every 30 s. For a real recording use `VoiceExpert`, which cuts in pauses: F and G sometimes write nothing for a piece that starts inside a sentence, most of all when it is full to the end. The row "length 60s" reads the clip in one pass, which was worse in all our runs. Ignore "OpenAI long method" for the fine-tuned models: it needs time marks, which we do not train, so they often repeat themselves there.
 
 Add `--short-mode variable` for a second table where the noisy short clips are also read at their real length. All transcripts are saved next to the scores.
 
 **Stuck text:** in loud noise a model sometimes repeats one phrase again and again, and a few such clips can decide a whole row. `--loop-guard` cuts the text there, for every model, and prints how many texts were cut. OpenAI's long method then uses its own random retries instead. Show the table with and without it (two runs).
 
-## 5. Send back
+## 5. Make the model ready to use
 
-- `model.pt` (about 290 MB) and `metrics.json` of every run
+`VoiceExpert` (`transcribe.py`) corrects the confidence and the word times with a few numbers. They belong to one model file, so measure them again after every training, on `dev-clean`. The first command needs the reference word times: save the zip of [these alignments](https://zenodo.org/records/2619474) (623 MB, CC BY 4.0) as `data/alignments/librispeech_alignments.zip`.
+
+```powershell
+# How late or early the word times are on average (needs a CTC head for the good word times)
+python -m scribelake_voice.train.evaluate_timing --checkpoint runs/G/model.pt --root data/librispeech/LibriSpeech/dev-clean --alignments data/alignments/librispeech_alignments.zip --music-dir data/music-val --noise-dir data/noise-val --estimate-shift runs/G-shift.json --out runs/G-timing.json
+
+# Scale and shift of the word confidence. The small network it also trains is not used, so 200 training clips are enough
+python -m scribelake_voice.train.confidence --checkpoint runs/G/model.pt --out runs/G-conf --n-train 200 --allow-silence --train-root data/librispeech/LibriSpeech/train-clean-100 --music-dir data/music-train --noise-dir data/noise-train --val-root data/librispeech/LibriSpeech/dev-clean --val-music-dir data/music-val --val-noise-dir data/noise-val
+
+# Both into runs/G/voice.json, beside model.pt
+python -m scribelake_voice.transcribe settings --checkpoint runs/G/model.pt --confidence runs/G-conf/head.pt --shift runs/G-shift.json
+```
+
+Always share `model.pt` and `voice.json` together. A `voice.json` of another model file is refused.
+
+## 6. Send back
+
+- `model.pt` (about 290 MB) and `metrics.json` of every run, and `voice.json` of the one you use
 - `runs/eval.json` (and the table printed in your terminal, copy-pasted)
 - The GPU model name and anything that went wrong.

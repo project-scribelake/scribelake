@@ -29,11 +29,42 @@ python -c "import whisper; whisper.load_model('base.en', device='cpu', download_
 python -m pytest -q
 ```
 
-334 tests pass at the moment. Tests that need the weights, the sample clip or an NVIDIA GPU are skipped if those are missing.
+380 tests pass at the moment. Tests that need the weights, the sample clip or an NVIDIA GPU are skipped if those are missing.
 
 One parity test compares with OpenAI's model to 1e-4 and depends on rounding. On an i7-13700H it misses that limit by a little when PyTorch uses all CPU threads, so set `OMP_NUM_THREADS=4` first (PowerShell: `$env:OMP_NUM_THREADS = 4`).
 
 ## Use it
+
+**Read a whole recording** with our trained model, run G. The file is not in git (290 MB): ask the team for `model.pt` and the small `voice.json` that belongs to it, and put both in one folder.
+
+```python
+from scribelake_voice.transcribe import VoiceExpert
+
+expert = VoiceExpert.load("runs/G/model.pt")   # uses the GPU if there is one
+reading = expert.read("my_video.mp4")          # any audio or video, any length
+
+print(reading.text)
+for w in reading.words:
+    print(f"{w.text:>12} {w.start:6.2f} {w.end:6.2f}  sure: {w.confidence:.2f}")
+print(reading.tags["music"])                   # [(start, end), ...] in seconds
+print(reading.stuck)                           # where the model got stuck and words are missing
+print(reading.unwritten)                       # where there seems to be speech, but nothing was written (F and G only)
+records = reading.records("my_video")          # one shared record per word
+```
+
+Or from a terminal:
+
+```bash
+python -m scribelake_voice.transcribe read my_video.mp4 --checkpoint runs/G/model.pt --out my_video.json
+```
+
+It reads in pieces of at most 29 s, cut at the quietest moment, may write nothing when nobody speaks, and cuts a text that got stuck. Good to know:
+
+- G writes small letters only, without punctuation or digits ("twenty three"), because its training texts look like that. It also learned their old spelling: "to morrow", "to day", "to night". A search for "tomorrow" has to look for both.
+- With loud music or noise, or people who talk without a pause, there may be no quiet moment. Then a word can be cut in two.
+- `VoiceExpert` also reads OpenAI's `base.en.pt`: with punctuation, but without tags, and with less exact word times.
+
+**The parts one by one**, for experiments:
 
 ```python
 from scribelake_voice.audio import load_audio
@@ -70,6 +101,7 @@ for w in word_timestamps(model, tok, mel, tokens, num_frames):
 src/scribelake_voice/
   audio.py          any audio/video file -> 16 kHz mono waveform (ffmpeg)
   record.py         the shared output record and its validator (local copy until #1 is merged)
+  transcribe.py     VoiceExpert: reads a whole recording (text, word times, confidence, tags, records)
   model/
     README.md       architecture explained block by block
     mel.py          waveform -> log-mel spectrogram
@@ -166,7 +198,7 @@ What else G gives:
 
 The word times are after removing each method's constant shift, measured on `dev-clean`. The scale and shift of the confidence come from `dev-clean` too. The 4.9 comes from 1 song of 40, and both numbers for singing can contain really sung words. With `--allow-silence`, G wrote nothing in 1 of 700 clips with speech (music louder than the voice).
 
-**What this test does not show:** more clips give more sentences, but not more kinds of songs, noises or speakers. All speech is read aloud from books, and the music and noise are mixed in by us.
+**What this test does not show:** more clips give more sentences, but not more kinds of songs, noises or speakers. All speech is read aloud from books, and the music and noise are mixed in by us. The long clips are glued from separate sentences, so they also miss a weakness of F and G that we found later (see "Reading a real, continuous recording" below).
 
 **All runs on development data** (`dev-clean`, 200 clips, used to choose settings, without `--loop-guard`):
 
@@ -185,6 +217,41 @@ The word times are after removing each method's constant shift, measured on `dev
 - Compare only runs with the same number of steps. A and the first B also had 4 encoder tensors frozen by mistake.
 - Short clips are padded to 30 s here, for every run. Only D suffers from it: at real length D is better (clean: 4.95), but still worse than B.
 - G got stuck in 2 clips, which is why we added `--loop-guard`. With it, base.en, B, E, F and G have 13.16, 10.47, 10.44, 10.62 and 10.72 for the 7 together: G's lead over `base.en` was larger here than in the final test (2.43 against 1.60).
+
+### Reading a real, continuous recording (`dev-clean`)
+
+Measured after the final test, so these are development results. The long clips of the final test are glued from separate sentences. A real recording is different: a cut every 30 s often falls inside a sentence, and then G (and F even more) sometimes writes nothing at all for that piece. Silence at the end of the piece makes this rare, so `VoiceExpert` reads at most 29 s at once. It also cuts at the quietest moment, which removes more errors.
+
+WER of G on 49 recordings (the first 14 utterances of a chapter, in order), used to choose how to cut:
+
+| How the recording is cut | Clean | Music 5 dB | Noise 5 dB | Pieces without any text |
+|---|---|---|---|---|
+| Every 30 s | 6.07 | 9.19 | 10.08 | 5, 2 and 5 of 194 |
+| Every 29 s | 4.28 | 8.62 | 7.97 | 0, 2 and 0 of 201 |
+| At the quietest moment, at most 30 s | 3.68 | 7.79 | 7.42 | 0 |
+| At the quietest moment, at most 29 s (`VoiceExpert`) | 3.70 | 7.92 | 7.48 | 0 |
+
+WER on the other 48 recordings (85 minutes), not used to choose anything:
+
+| | base.en, OpenAI's long method with retries | B | E | F | G | G, cut every 30 s |
+|---|---|---|---|---|---|---|
+| Clean | 3.70 | 3.29 | 3.39 | 3.29 | 3.37 | 10.01 |
+| Music 5 dB | 10.38 | 8.59 | 8.73 | 8.85 | 8.98 | 12.79 |
+| Noise 5 dB | 6.75 | 6.16 | 6.42 | 6.33 | 6.44 | 11.56 |
+
+- With music, G is better than `base.en` by 1.40 (95% range 0.47 to 2.47). Clean (0.33 better) and noise (0.32 better) are within chance.
+- B is lowest in every row, on clean speech together with F. G is 0.28 behind B with noise (0.11 to 0.47, outside chance), 0.39 with music (-0.01 to 0.77) and 0.08 on clean speech (within chance). G's distance to E and F is within chance.
+- The two halves share 27 of 40 speakers and the same songs and noises. The speech is read from books, with a pause between most sentences. People who talk through each other, or without pauses, are not tested.
+
+**`VoiceExpert` with G, other checks on `dev-clean`:**
+
+- **Word times:** in clips of about 45 s, 92.8% of the word starts and 82.1% of the ends are within 50 ms, for words that G wrote itself and got right.
+- **Tags as time spans:** F1 0.972 for speech, 0.868 for music and 0.807 for noise, about the same as per 20 ms (0.975, 0.874, 0.813).
+- **Confidence:** AUROC 0.957, ECE 0.014.
+- **The glued long clips** (20, 30 and 20 clips of about 45, 60 and 90 s): WER 4.57, 3.27 and 2.92. Cut every 30 s, as in the final test: 4.98, 3.65 and 3.62.
+- **Loud noise (0 dB), 80 clips each:** the same WER with real noise (9.09). With synthetic noise 27.03 instead of 26.86, because it now writes nothing in 3 clips, where it wrote a few mostly wrong words before. `unwritten` reports all 3.
+- **One hour of speech in one recording:** read in 78 s on an RTX 4050 Laptop with less than 1 GB of GPU memory, WER 3.38, nothing reported as missing.
+- **The `unwritten` warning** also comes for songs: in 6 of 40 clips with singing and no speech, and in 0 of 80 with only instruments or noise. In 140 clips with speech it came once, and there the last 5.6 s were really missing. A piece of which only a part was written is not reported.
 
 ### Before training
 
@@ -208,16 +275,15 @@ The music rows used a crude built-in synthetic music, not real songs.
 
 ## Plan
 
-Runs A to G are trained and the final test is done (commands in [TRAIN_ON_GPU.md](TRAIN_ON_GPU.md)). **Use G**, with the loop guard, silence allowed, and long audio in 30 s pieces. B's text is slightly better, but B writes 39 to 136 words per minute when nobody speaks (on `dev-clean`), so it only fits audio that always contains speech.
+Runs A to G are trained and the final test is done (commands in [TRAIN_ON_GPU.md](TRAIN_ON_GPU.md)). **Use G** through `VoiceExpert`, which reads the way that did best. B's text is slightly better, but B writes 39 to 136 words per minute when nobody speaks (on `dev-clean`), so it only fits audio that always contains speech.
 
 Choose any later change on `dev-clean`: `test-clean` has now been used.
 
 ## Still open
 
-- One function that reads audio of any length the way we recommend for G. The parts exist, but in different places: 30 s pieces only in `evaluate.py`, `allow_silence` only in `decode.py`'s `greedy_decode`, and `transcribe_audio` reads the first 30 s by default.
 - A passage written twice in a row, and quiet noise behind speech.
 - Issue #2 evaluation: WER and timestamp error on about 70 LibriSpeech clips. Timestamp error needs reference word times, which LibriSpeech does not include.
 - Save the encoder's internal features with timestamps, for the core.
-- A `VoiceExpert` class that returns shared records, and phrase search.
+- Phrase search in the records of `VoiceExpert`, also for the old spelling ("to morrow").
 - Switch to the shared record from issue #1 once it is merged.
 - Decide whether `openai-whisper` (needed for the tokenizer) moves from the optional `reference` extra into the main dependencies.
