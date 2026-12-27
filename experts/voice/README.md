@@ -60,6 +60,7 @@ python -m scribelake_voice.transcribe read my_video.mp4 --checkpoint runs/G/mode
 
 It reads in pieces of at most 29 s, cut at the quietest moment, may write nothing when nobody speaks, and cuts a text that got stuck. Good to know:
 
+- **On real videos G's text is worse than `base.en`'s so far**, above all for modern names ("space eggs" for SpaceX). See "Real videos" below.
 - G writes small letters only, without punctuation or digits ("twenty three"), because its training texts look like that. It also learned their old spelling: "to morrow", "to day", "to night". A search for "tomorrow" has to look for both.
 - With loud music or noise, or people who talk without a pause, there may be no quiet moment. Then a word can be cut in two.
 - `VoiceExpert` also reads OpenAI's `base.en.pt`: with punctuation, but without tags, and with less exact word times.
@@ -253,6 +254,21 @@ WER on the other 48 recordings (85 minutes), not used to choose anything:
 - **One hour of speech in one recording:** read in 78 s on an RTX 4050 Laptop with less than 1 GB of GPU memory, WER 3.38, nothing reported as missing.
 - **The `unwritten` warning** also comes for songs: in 6 of 40 clips with singing and no speech, and in 0 of 80 with only instruments or noise. In 140 clips with speech it came once, and there the last 5.6 s were really missing. A piece of which only a part was written is not reported.
 
+### Real videos
+
+A first small test after everything else: three public-domain NASA videos from Wikimedia Commons, chosen before we saw any result. WER against their captions, which have a few mistakes of their own:
+
+| | base.en, OpenAI's long method with retries | G (`VoiceExpert`) |
+|---|---|---|
+| [Moon lander interviews](https://commons.wikimedia.org/wiki/File:NASA_Picks_SpaceX_for_Artemis_Human_Lunar_Lander_Development.webm), with music (463 words) | 3.7 | 8.2 |
+| [Kennedy Space Center film](https://commons.wikimedia.org/wiki/File:Kennedy_Space_Center_50th_Anniversary_Video_WrGEU5irS8o.webm), old recordings with loud music (65 words) | 26.2 | 66.2 |
+| [Black hole simulation](https://commons.wikimedia.org/wiki/File:Supercomputer_Simulation_Reveals_Supermassive_Black_Holes.webm), music only, nobody speaks | wrote 11 invented words | wrote nothing |
+
+- **On these videos G is worse than `base.en`.** In the final test it was better, but all speech there is from audiobooks.
+- **Modern names go wrong:** "space eggs" for SpaceX, "loki martin" for Lockheed Martin. B, E and F make the same mistakes, so the likely cause is that we trained only on old audiobooks. Most ordinary sentences are right.
+- **G wrote nothing for Kennedy's speech** and for "Godspeed, John Glenn", but reported both places in `unwritten`. When we forced it to write, much of the text was invented.
+- Only two of the videos contain speech, so the size of the gap is uncertain.
+
 ### Before training
 
 **Baseline (OpenAI's `base.en`, unchanged).** Small CPU test on 20 LibriSpeech sentences only, so treat as a first look:
@@ -275,12 +291,13 @@ The music rows used a crude built-in synthetic music, not real songs.
 
 ## Plan
 
-Runs A to G are trained and the final test is done (commands in [TRAIN_ON_GPU.md](TRAIN_ON_GPU.md)). **Use G** through `VoiceExpert`, which reads the way that did best. B's text is slightly better, but B writes 39 to 136 words per minute when nobody speaks (on `dev-clean`), so it only fits audio that always contains speech.
+Runs A to G are trained and the final test is done (commands in [TRAIN_ON_GPU.md](TRAIN_ON_GPU.md)). **G is the best of our runs, but not yet a replacement for `base.en` on real videos.** Use it through `VoiceExpert` when tags, exact word times or silence matter. B's text is slightly better, but B writes 39 to 136 words per minute when nobody speaks (on `dev-clean`), so it only fits audio that always contains speech.
 
 Choose any later change on `dev-clean`: `test-clean` has now been used.
 
 ## Still open
 
+- Better text on real videos: average G's weights with `base.en`'s (no training needed), or train again with modern speech added. And a larger test with real videos.
 - A passage written twice in a row, and quiet noise behind speech.
 - Issue #2 evaluation: WER and timestamp error on about 70 LibriSpeech clips. Timestamp error needs reference word times, which LibriSpeech does not include.
 - Save the encoder's internal features with timestamps, for the core.

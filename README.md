@@ -72,7 +72,11 @@ python -m scribelake_voice.transcribe read my_video.mp4 --checkpoint runs/G/mode
 
 The trained model (290 MB) is not in git. Ask the team for `model.pt` and `voice.json`, and put both in `experts/voice/runs/G`.
 
-Over our 7 short tests, most of them with music or noise, it makes 13% fewer word errors than OpenAI's Whisper `base.en`. On clean speech it is about the same. All results and limits are in the [voice expert's README](experts/voice/README.md).
+- **On audiobook speech**, over 7 short tests, most of them with music or noise, it makes 13% fewer word errors than OpenAI's Whisper `base.en`. On clean speech it is about the same.
+- **On real videos it is worse so far.** In a first small test with NASA videos it made 8.2 errors per 100 words in interviews, against 3.7 for `base.en`, and it gets modern names wrong ("space eggs" for SpaceX). It was trained only on old audiobooks.
+- **When nobody speaks** it writes almost nothing, where `base.en` invents words.
+
+All results and limits are in the [voice expert's README](experts/voice/README.md).
 
 ## Research contributions
 
