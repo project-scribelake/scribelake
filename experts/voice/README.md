@@ -103,15 +103,58 @@ TRAIN_ON_GPU.md                   step-by-step sheet for the GPU training runs
 | Key/value cache | Done. Same tokens as without it, about 1.8x faster decoding |
 | Word timestamps | Done. Identical to OpenAI's on our sample clip |
 | Variable-length input (`encoder.variable_length`) | Done. Off = identical to OpenAI, on = any length |
-| Fine-tuning pipeline (music/noise, variable length, resume) | Built and tested on a 6 GB laptop GPU. First runs in progress (#5), **no results yet** |
-| Rotary positions (`--positions rope`) | Built and tested. **Not trained yet** |
-| Word times from a CTC head (`--ctc-weight 0.3`) | Built and tested. **Not trained yet** |
-| Speech, music and noise tags from a tag head (`--tag-weight 0.1`) | Built and tested. **Not trained yet** |
-| Confidence per written word (`train/confidence.py`, run after fine-tuning) | Built and tested. **Not trained yet** |
+| Fine-tuning pipeline (music/noise, variable length, resume) | Done. Runs A to G trained on a 6 GB laptop GPU (#5), results below |
+| Rotary positions (`--positions rope`) | Trained (run D). Read in one pass, better than run B on 60 and 90 s, but worse on short clips and in 30 s pieces, so **not used in run G** |
+| Word times from a CTC head (`--ctc-weight 0.3`) | Trained (runs E and G) |
+| Speech, music and noise tags from a tag head (`--tag-weight 0.1`) | Trained (runs F and G) |
+| Confidence per written word (`train/confidence.py`, run after fine-tuning) | Trained on run F. Not better than Whisper's own word probability, so we use that probability with a fitted scale and shift |
 
 ## Numbers measured so far
 
 Accuracy is always one number: **WER**, wrong words per 100 spoken words (lower is better).
+
+### After training (#5), on `dev-clean`
+
+These are **development** scores: we used them to choose settings, so they are a little optimistic, above all those with `--loop-guard`, which we added after G got stuck on these same clips. The final test (`test-clean` with songs and noise no run has heard) has not been run yet.
+
+`base.en` is OpenAI's unchanged model. B is trained on variable length (2 to 60 s) with music and noise. E is B with the CTC head, F is B with the tag head, and G has both. All four: 4000 steps, same data and same seed (in F and G about 1 clip in 10 is music or noise without speech). 200 clips per short row, padded to 30 s, OpenAI's text normaliser, `--loop-guard` on.
+
+| | base.en | B | E | F | G |
+|---|---|---|---|---|---|
+| Clean | 4.16 | 3.44 | 3.54 | 3.44 | 3.61 |
+| Music 10 dB | 5.95 | 5.02 | 5.14 | 5.07 | 5.35 |
+| Music 0 dB | 21.91 | 16.03 | 15.93 | 16.68 | 16.61 |
+| Synthetic noise 10 dB | 7.96 | 6.42 | 6.42 | 6.58 | 6.72 |
+| Synthetic noise 0 dB | 33.36 | 26.96 | 26.66 | 27.05 | 27.15 |
+| Real noise 10 dB | 4.98 | 4.37 | 4.40 | 4.23 | 4.47 |
+| Real noise 0 dB | 13.77 | 11.07 | 11.03 | 11.30 | 11.17 |
+| **These 7 together** | 13.16 | 10.47 | 10.44 | 10.62 | 10.72 |
+| 60 s, one pass | 64.26 | 18.22 | 10.68 | 8.62 | 9.70 |
+| 90 s, one pass (longer than in training) | 95.42 | 56.99 | 55.15 | 59.78 | 59.44 |
+| 60 s, in 30 s pieces | 29.28 | 3.63 | 3.59 | 3.51 | 3.65 |
+| 90 s, in 30 s pieces | 27.82 | 3.32 | 3.56 | 3.50 | 3.62 |
+
+- **Read long audio in 30 s pieces.** One pass is worse at 60 s and fails at 90 s. OpenAI's own long method gives `base.en` 3.75 (60 s) and 4.38 (90 s), and the differences to our pieces are within chance (G: -0.72 to 0.46 at 60 s, 30 clips; -3.18 to 0.70 at 90 s, 20 clips).
+- **Better than `base.en`:** all four, on the 7 short rows together (G: 1.85 to 3.03 points, 95% range). Row by row, G's lead is within chance on clean speech, music at 10 dB and real noise at 10 dB, and outside chance on the other four.
+- **G pays a little for doing everything:** 0.28 points worse than E (0.04 to 0.53), and level with B and F within chance.
+- **Without `--loop-guard`** the 7 together are 14.61, 10.47, 10.44, 10.64 and 11.95. One phrase repeated over and over in 2 of 1,400 clips costs G those 1.2 points.
+
+What else G gives:
+
+| | G | To compare |
+|---|---|---|
+| Word starts within 50 ms, clean speech, correct text given | 94.8% | 44.9%: `base.en`, cross-attention + DTW |
+| Word ends within 50 ms | 82.1% | 46.7% |
+| Speech tag, F1 per 20 ms | 0.988 | 0.704: always saying yes |
+| Music tag | 0.879 | 0.531 |
+| Noise tag (finds only 19% of quiet noise) | 0.789 | 0.544 |
+| Words written per minute when nobody speaks, `--allow-silence`: music, singing, noise | 0.2, 0, 0 | 16, 135, 45: `base.en` without OpenAI's silence filter. Some of the 135 are really sung words |
+
+The word times are after removing each method's constant shift, measured on other dev clips. The tag clips are our own mixes, partly without speech.
+
+Runs A and C had only 1000 steps, and A also had 4 encoder tensors frozen by mistake, so they are not in the table. After 1000 steps, freezing 2 layers (C) made no clear difference to B on short clips.
+
+### Before training
 
 **Baseline (OpenAI's `base.en`, unchanged).** Small CPU test on 20 LibriSpeech sentences only, so treat as a first look:
 
@@ -133,13 +176,7 @@ The music rows used a crude built-in synthetic music, not real songs.
 
 ## Plan
 
-Three training runs on a GPU, then compare with the unchanged baseline (instructions in [TRAIN_ON_GPU.md](TRAIN_ON_GPU.md)):
-
-- **Run A (control):** fine-tune on speech with music and noise, normal 30 s windows.
-- **Run B:** same, plus variable-length inputs (2 to 60 s).
-- **Run C:** like B, with the first 2 encoder layers frozen.
-
-If B beats A on long audio, the variable-length change is what helped.
+Runs A to G are trained and scored on development data (commands in [TRAIN_ON_GPU.md](TRAIN_ON_GPU.md)). Next: one final test on `test-clean`, `data/music-test` and `data/noise-test`, with every setting fixed before it starts.
 
 ## Still open
 
@@ -147,5 +184,4 @@ If B beats A on long audio, the variable-length change is what helped.
 - Save the encoder's internal features with timestamps, for the core.
 - A `VoiceExpert` class that returns shared records, and phrase search.
 - Switch to the shared record from issue #1 once it is merged.
-- Real music data for training (now a synthetic stand-in).
 - Decide whether `openai-whisper` (needed for the tokenizer) moves from the optional `reference` extra into the main dependencies.

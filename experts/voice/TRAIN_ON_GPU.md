@@ -2,7 +2,7 @@
 
 You need: a computer with an NVIDIA GPU, Python 3.10+, `ffmpeg` on the PATH, ~60 GB free disk (less if you only use `train-clean-100`), and this project folder (`experts/voice`).
 
-**What we are doing.** We take OpenAI's Whisper `base.en` (re-implemented in our code), teach it a bit more using LibriSpeech speech with music and noise mixed in, and measure whether it makes fewer mistakes. The only score is **WER** = wrong words per 100 spoken words (lower is better). We run three variants and compare them with the original.
+**What we are doing.** We take OpenAI's Whisper `base.en` (re-implemented in our code), teach it a bit more using LibriSpeech speech with music and noise mixed in, and measure whether it makes fewer mistakes. The only score is **WER** = wrong words per 100 spoken words (lower is better). We run several variants and compare them with the original. The results so far are in [README.md](README.md).
 
 ## 0. Get the code
 
@@ -74,28 +74,30 @@ $ALL = "--train-root $LS/train-clean-100 --val-root $LS/dev-clean --music-dir da
 python -m scribelake_voice.train.finetune @ALL --out runs/test --length-mode variable --length-range 50 60 --max-steps 20
 
 # Run A (control): noise and music, the normal 30 s windows
-python -m scribelake_voice.train.finetune @ALL --out runs/A --length-mode fixed30 --max-steps 1000
+python -m scribelake_voice.train.finetune @ALL --out runs/A --length-mode fixed30 --max-steps 4000
 # Run B: A plus variable length, 2 to 60 s, no padding
-python -m scribelake_voice.train.finetune @ALL --out runs/B --length-mode variable --length-range 2 60 --max-steps 1000
+python -m scribelake_voice.train.finetune @ALL --out runs/B --length-mode variable --length-range 2 60 --max-steps 4000
 # Run C: B with the first 2 encoder layers frozen
-python -m scribelake_voice.train.finetune @ALL --out runs/C --length-mode variable --length-range 2 60 --freeze-encoder-layers 2 --max-steps 1000
+python -m scribelake_voice.train.finetune @ALL --out runs/C --length-mode variable --length-range 2 60 --freeze-encoder-layers 2 --max-steps 4000
 ```
 
-The runs that add one improvement at a time to B, and G with all of them (**not trained yet**, one after another, after A, B and C are scored):
+**Use 4000 steps.** After 1000 steps B was still learning: it could not read clips longer than 30 s in one pass (60 s: WER 187), after 4000 steps it was much better (WER 23, both without `--loop-guard`). That first B also had 4 encoder tensors frozen by mistake, so not all of the difference has to come from the steps. Our own A and C had only 1000 steps, so do not compare them with the others.
+
+The runs that add one improvement at a time to B, and G with those that helped:
 
 ```powershell
-$VAR = "--length-mode variable --length-range 2 60 --max-steps 1000".Split(" ")
+$VAR = "--length-mode variable --length-range 2 60 --max-steps 4000".Split(" ")
 $F = "--tag-weight 0.1 --partial-background --background-only-prob 0.1".Split(" ")
 
-# Run D: B with rotary positions
+# Run D: B with rotary positions. Much worse on short clips (clean: WER 9.0, B 3.4), so G leaves it out
 python -m scribelake_voice.train.finetune @ALL @VAR --out runs/D --positions rope
 # Run E: B with the CTC head for word times
 python -m scribelake_voice.train.finetune @ALL @VAR --out runs/E --ctc-weight 0.3
 # Run F: B with the speech/music/noise tags. The other two options are needed too: without
 # them a clip has no part without music or noise, and none without speech, to learn from
 python -m scribelake_voice.train.finetune @ALL @VAR --out runs/F @F
-# Run G: everything
-python -m scribelake_voice.train.finetune @ALL @VAR --out runs/G --positions rope --ctc-weight 0.3 @F
+# Run G: word times and tags together
+python -m scribelake_voice.train.finetune @ALL @VAR --out runs/G --ctc-weight 0.3 @F
 ```
 
 F and G are checked on other validation clips than B (some without speech), so do not compare their validation losses with B's. Compare the runs with `evaluate`, below. For E, compare its `text_loss` with B's `loss`.
@@ -113,6 +115,8 @@ Measured on an RTX 4050 Laptop (6 GB) with these settings, in 20-step tests:
 | B | 2.10 GB | 2.6 GB | 2.6 to 2.7 s |
 | C | 1.89 GB | 2.3 GB | 2.4 s |
 
+The full runs B, D, E, F and G (4000 steps) took 3.0 to 3.1 hours each, with a peak of 2.2 GB.
+
 The GPU does not repeat a run exactly: two identical B tests differed by about 0.001 in loss. Laptops get hot on long runs: keep it plugged in, switch off sleep and use a hard surface.
 
 **If a run stops** (crash, reboot, Ctrl+C), run exactly the same command again with `--resume` added. It continues from the last save (every `--eval-every` steps, 100 by default) and trains on the same clips as a run that never stopped, so the result is the same up to GPU rounding. Starting again in the same folder without `--resume` is refused, so a run is never overwritten by accident.
@@ -124,7 +128,7 @@ The GPU does not repeat a run exactly: two identical B tests differed by about 0
 ## 4. Compare everything
 
 ```powershell
-python -m scribelake_voice.train.evaluate --checkpoint runs/A/model.pt --checkpoint runs/B/model.pt --checkpoint runs/C/model.pt --root data/librispeech/LibriSpeech/test-clean --n 200 --length-minutes 30 --music-dir data/music-test --noise-dir data/noise-test --out runs/eval.json
+python -m scribelake_voice.train.evaluate --checkpoint runs/B/model.pt --checkpoint runs/E/model.pt --checkpoint runs/F/model.pt --checkpoint runs/G/model.pt --root data/librispeech/LibriSpeech/test-clean --n 200 --length-minutes 30 --music-dir data/music-test --noise-dir data/noise-test --loop-guard --out runs/eval.json
 ```
 
 To choose settings, use `dev-clean`, `data/music-val` and `data/noise-val` instead. Look at `test-clean` only for the final numbers.
@@ -132,7 +136,7 @@ To choose settings, use `dev-clean`, `data/music-val` and `data/noise-val` inste
 The original `base.en` is added automatically as the first column ("baseline"). Columns are labelled by the checkpoint's folder name. Two things to know when reading the table:
 
 - **Short clips:** compare each model in the way it was trained. `base.en` and A expect clips padded to 30 s; without padding `base.en` often repeats itself.
-- **Long clips:** the fair number to beat is `base.en` in the row "OpenAI long method". It moves a 30 s window along the audio, as OpenAI's own package does. Our result is the row that reads the clip in one pass ("length 60s"). "In 30s pieces" shows what the same model does without long passes, so the difference between those two rows is what reading in one pass adds. Ignore "OpenAI long method" for the fine-tuned models: it needs time marks, which we do not train, so they often repeat themselves there.
+- **Long clips:** the fair number to beat is `base.en` in the row "OpenAI long method". It moves a 30 s window along the audio, as OpenAI's own package does. Our result is the row "in 30s pieces". The row "length 60s" reads the clip in one pass, which was worse in all our runs. Ignore "OpenAI long method" for the fine-tuned models: it needs time marks, which we do not train, so they often repeat themselves there.
 
 Add `--short-mode variable` for a second table where the noisy short clips are also read at their real length. All transcripts are saved next to the scores.
 
@@ -140,7 +144,6 @@ Add `--short-mode variable` for a second table where the noisy short clips are a
 
 ## 5. Send back
 
-- `runs/A/model.pt`, `runs/B/model.pt`, `runs/C/model.pt` (about 290 MB each)
-- `runs/A/metrics.json`, `runs/B/metrics.json`, `runs/C/metrics.json`
+- `model.pt` (about 290 MB) and `metrics.json` of every run
 - `runs/eval.json` (and the table printed in your terminal, copy-pasted)
 - The GPU model name and anything that went wrong.
