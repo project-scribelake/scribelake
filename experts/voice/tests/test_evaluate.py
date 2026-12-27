@@ -1,5 +1,8 @@
 """The scoring script: row building and scoring, with a fake transcriber (no weights needed)."""
 
+import json
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 import soundfile as sf
@@ -106,6 +109,71 @@ def test_long_clips_are_read_piece_by_piece(monkeypatch):
     long, short = np.repeat([1.0, 2.0, 3.0], half)[: 2 * half + 5], np.full(half + 1, 4.0)
     assert evaluate.read_in_pieces(None, None, [long, short], "cpu") == ["1 2 3", "4 4"]
     assert fed == [(half, False), (half, False), (5, False), (half, False), (1, False)]
+
+
+def test_loop_guard_cuts_and_counts(monkeypatch):
+    tok = evaluate.get_tokenizer()
+    written = [tok.encode(x) for x in ("a normal line", "to the" + " west of the" * 60, "well no no no he said")]
+    monkeypatch.setattr(evaluate, "greedy_decode_batch", lambda model, mel, tok, **options: written[: len(mel)])
+    model = SimpleNamespace(dims=SimpleNamespace(n_text_ctx=448, n_mels=80), encoder=SimpleNamespace())
+    audios, cut = [np.zeros(SAMPLE_RATE, dtype=np.float32)] * 3, []
+    plain = evaluate.decode_many(model, tok, audios, False, "cpu")
+    assert plain == [tok.decode(w) for w in written]
+    assert evaluate.decode_many(model, tok, audios, False, "cpu", cut) == [plain[0], "to the west of", plain[2]]
+    assert cut == [1]
+
+
+def test_loop_guard_reaches_every_row(speech, monkeypatch):
+    ours, openai = [], []
+
+    def fake(model, tok, audios, variable, device, cut=None):
+        ours.append(cut is not None)
+        if cut is not None:
+            cut.append(0)
+        return ["hello"] * len(audios)
+
+    monkeypatch.setattr(evaluate, "decode_many", fake)
+    monkeypatch.setattr(evaluate, "openai_long", lambda ref, audio, retry=False: openai.append(retry) or "hello")
+    conds, lengths = evaluate.build_conditions(speech, 2, 1, seed=3), evaluate.build_lengths(speech, 1.5, seed=3)
+    for cuts in (None, {}):
+        texts, _ = evaluate.evaluate_model(None, None, conds, lengths, False, "cpu", reference=object(),
+                                           is_baseline=True, cuts=cuts)
+        assert set(ours) == set(openai) == {cuts is not None}
+        ours.clear(), openai.clear()
+    assert cuts == {row: 1 for row in texts if "OpenAI" not in row}
+
+
+def test_openai_long_method_only_retries_with_the_guard():
+    class Fake(torch.nn.Linear):
+        def transcribe(self, audio, **options):
+            self.options, self.chance = options, torch.rand(1).item()
+            return {"text": "hello"}
+
+    model, chances = Fake(1, 1), []
+    assert evaluate.openai_long(model, np.zeros(10)) == "hello" and model.options["temperature"] == 0.0
+    for _ in range(2):
+        evaluate.openai_long(model, np.zeros(10), retry=True)
+        chances.append(model.chance)
+    assert model.options["temperature"] == (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
+    assert chances[0] == chances[1]  # the same audio gives the same text
+
+
+def test_command_line_switches_the_guard_on(speech, monkeypatch, tmp_path):
+    def fake(*args, cuts=None, **options):
+        if cuts is not None:
+            cuts["clean"] = 7
+        return {"clean": [["hello", "hello"]]}, 1.0
+
+    for name, value in {"evaluate_model": fake, "LibriSpeech": lambda root: speech, "openai_twin": lambda model: None,
+                        "build_conditions": lambda *a: {}, "use_full_speed": lambda: None,
+                        "load_whisper": lambda *a, **k: SimpleNamespace(
+                            encoder=SimpleNamespace(use_fast_attention=lambda: None))}.items():
+        monkeypatch.setattr(evaluate, name, value)
+    saved = []
+    for more in ([], ["--loop-guard"]):
+        evaluate.main(["--root", "x", "--device", "cpu", "--out", str(tmp_path / "e.json"), *more])
+        saved.append(json.loads((tmp_path / "e.json").read_text())["cut_texts"])
+    assert saved == [{}, {"baseline": {"clean": 7}}]
 
 
 def test_openai_twin_is_the_same_model_without_our_layers():

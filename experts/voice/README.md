@@ -29,7 +29,7 @@ python -c "import whisper; whisper.load_model('base.en', device='cpu', download_
 python -m pytest -q
 ```
 
-327 tests pass at the moment. Tests that need the weights, the sample clip or an NVIDIA GPU are skipped if those are missing.
+334 tests pass at the moment. Tests that need the weights, the sample clip or an NVIDIA GPU are skipped if those are missing.
 
 One parity test compares with OpenAI's model to 1e-4 and depends on rounding. On an i7-13700H it misses that limit by a little when PyTorch uses all CPU threads, so set `OMP_NUM_THREADS=4` first (PowerShell: `$env:OMP_NUM_THREADS = 4`).
 
@@ -52,6 +52,9 @@ print(transcribe_audio(model, tok, audio))
 
 # Our change: the real length, shorter or longer than 30 s
 print(transcribe_audio(model, tok, audio, variable_length=True))
+
+# Loud audio: cut the text if the model gets stuck repeating one phrase
+print(transcribe_audio(model, tok, audio, loop_guard=True))
 
 # Word times (baseline 30 s window)
 mel = log_mel_spectrogram(pad_or_trim(audio, N_SAMPLES))
@@ -76,7 +79,7 @@ src/scribelake_voice/
     decoder.py      text decoder
     whisper.py      full model, our optional layers (ArchOptions), loading of weights
     tokenizer.py    OpenAI's tokenizer (reused)
-    decode.py       greedy decoding loop, transcribe_audio
+    decode.py       greedy decoding loop, transcribe_audio, guard against stuck text (off by default)
     kvcache.py      key/value cache for faster decoding
     timing.py       word timestamps (cross-attention + DTW)
     ctc.py          word times from the CTC head: training loss and aligner (off by default)

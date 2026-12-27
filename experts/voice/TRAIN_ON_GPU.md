@@ -136,6 +136,8 @@ The original `base.en` is added automatically as the first column ("baseline"). 
 
 Add `--short-mode variable` for a second table where the noisy short clips are also read at their real length. All transcripts are saved next to the scores.
 
+**Stuck text:** in loud noise a model sometimes repeats one phrase again and again, and a few such clips can decide a whole row. `--loop-guard` cuts the text there, for every model, and prints how many texts were cut. OpenAI's long method then uses its own random retries instead. Show the table with and without it.
+
 ## 5. Send back
 
 - `runs/A/model.pt`, `runs/B/model.pt`, `runs/C/model.pt` (about 290 MB each)

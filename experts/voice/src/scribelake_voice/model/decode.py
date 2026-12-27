@@ -18,6 +18,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
+from .heads import is_loop
 from .kvcache import kv_cache_hooks
 from .mel import N_SAMPLES, log_mel_spectrogram, pad_or_trim
 
@@ -38,6 +39,25 @@ def suppressed_tokens(tokenizer) -> List[int]:
     return sorted(set(ids))
 
 
+def cut_loop(tokens: List[int]) -> List[int]:
+    """Stop where a phrase is written for the third time in a row, and keep it once.
+
+    "to the west of the west of the west of ..." becomes "to the west of". A phrase can be
+    one token or many. What the model wrote after it is dropped too.
+    """
+    for end in range(3, len(tokens) + 1):
+        for size in range(1, end // 3 + 1):
+            first, second = end - 3 * size, end - 2 * size
+            if tokens[first:second] == tokens[second : end - size] == tokens[end - size : end]:
+                return tokens[:second]
+    return tokens
+
+
+def cut_if_stuck(tokens: List[int], tokenizer) -> List[int]:
+    """cut_loop, but only for a text that is_loop calls stuck: people do say "no, no, no"."""
+    return cut_loop(tokens) if is_loop(tokenizer.decode(tokens)) else tokens
+
+
 def greedy_decode(
     model,
     mel: Tensor,
@@ -46,6 +66,7 @@ def greedy_decode(
     max_new_tokens: Optional[int] = None,
     use_cache: bool = True,
     allow_silence: bool = False,
+    loop_guard: bool = False,
 ) -> List[int]:
     """Decode one 30 s log-mel [1, n_mels, 3000] into a list of token ids.
 
@@ -58,8 +79,14 @@ def greedy_decode(
 
     With allow_silence=True the model may end at the very first step, so audio
     without speech can give an empty text. OpenAI's rule (the default) forbids it.
+
+    With loop_guard=True a text that got stuck repeating itself is cut (see cut_loop).
+    Every other text stays exactly the same. OpenAI's program writes a stuck text again
+    with random choices instead. On loud speech cutting was at least as good for all four
+    models we tried, and the same audio always gives the same text.
     """
-    return greedy_decode_batch(model, mel, tokenizer, without_timestamps, max_new_tokens, use_cache, allow_silence)[0]
+    return greedy_decode_batch(model, mel, tokenizer, without_timestamps, max_new_tokens, use_cache, allow_silence,
+                               loop_guard)[0]
 
 
 @torch.no_grad()
@@ -71,6 +98,7 @@ def greedy_decode_batch(
     max_new_tokens: Optional[int] = None,
     use_cache: bool = True,
     allow_silence: bool = False,
+    loop_guard: bool = False,
 ) -> List[List[int]]:
     """greedy_decode for several clips of the same length at once: [batch, n_mels, frames].
 
@@ -128,25 +156,30 @@ def greedy_decode_batch(
                 break
 
     written = tokens[:, sample_begin:].tolist()
-    return [row[: row.index(tokenizer.eot)] if tokenizer.eot in row else row for row in written]
+    written = [row[: row.index(tokenizer.eot)] if tokenizer.eot in row else row for row in written]
+    if loop_guard:
+        written = [cut_if_stuck(row, tokenizer) for row in written]
+    return written
 
 
-def transcribe_audio(model, tokenizer, audio: np.ndarray, variable_length: bool = False) -> str:
+def transcribe_audio(model, tokenizer, audio: np.ndarray, variable_length: bool = False,
+                     loop_guard: bool = False) -> str:
     """16 kHz mono waveform -> text.
 
     Default (baseline): pad or trim to exactly 30 s, so only the first 30 seconds
     are read. With variable_length=True the audio keeps its real length (shorter
     or longer than 30 s) and the encoder runs on exactly that many frames.
+    loop_guard=True cuts a text that got stuck repeating itself (see greedy_decode).
     """
     if variable_length:
         mel = log_mel_spectrogram(audio, n_mels=model.dims.n_mels)
         previous = model.encoder.variable_length
         model.encoder.variable_length = True
         try:
-            tokens = greedy_decode(model, mel[None], tokenizer)
+            tokens = greedy_decode(model, mel[None], tokenizer, loop_guard=loop_guard)
         finally:
             model.encoder.variable_length = previous
     else:
         mel = log_mel_spectrogram(pad_or_trim(audio, N_SAMPLES), n_mels=model.dims.n_mels)
-        tokens = greedy_decode(model, mel[None], tokenizer)
+        tokens = greedy_decode(model, mel[None], tokenizer, loop_guard=loop_guard)
     return tokenizer.decode(tokens).strip()

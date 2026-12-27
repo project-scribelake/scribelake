@@ -34,6 +34,11 @@ Long audio, for contrast:
 So the number to beat is base.en in "OpenAI long method", and our result is the ONE pass
 row. The pieces row shows what the same model does without long passes: the difference
 between those two rows is what reading in one pass adds.
+--loop-guard: a text that got stuck repeating one phrase is cut there (cut_loop in
+model/decode.py), the same way for every model. OpenAI's long method then uses its own guard:
+up to five new tries with random choices, which also start when a text is very unlikely.
+A cut text no longer looks stuck and loses everything after the cut, so the number of cut
+texts is printed and saved for every row ("in 30s pieces" counts pieces).
 The baseline (plain base.en) is always the first column.
 Speed = seconds of computing per minute of audio, one long clip at a time.
 Every transcript is saved as written, so it can be read by hand or scored again.
@@ -48,13 +53,13 @@ import time
 import unicodedata
 from dataclasses import asdict
 from pathlib import Path
-from typing import Callable, Dict, List, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import jiwer
 import numpy as np
 import torch
 
-from scribelake_voice.model.decode import greedy_decode_batch
+from scribelake_voice.model.decode import cut_if_stuck, greedy_decode_batch
 from scribelake_voice.model.mel import N_SAMPLES, log_mel_spectrogram, pad_or_trim
 from scribelake_voice.model.tokenizer import get_tokenizer
 from scribelake_voice.model.whisper import ADDED_LAYERS, load_whisper
@@ -130,10 +135,12 @@ def hash_name(name: str) -> int:
 
 
 @torch.no_grad()
-def decode_many(model, tok, audios: List[np.ndarray], variable: bool, device: str) -> List[str]:
+def decode_many(model, tok, audios: List[np.ndarray], variable: bool, device: str,
+                cut: Optional[List[int]] = None) -> List[str]:
     """Clips -> texts, in the same order. variable=True keeps each clip's real length.
 
     Clips of equal length go through the model together, up to 16 minutes of audio at a time.
+    Give a list as `cut` to switch the loop guard on: it collects which clips were cut.
     """
     prompt_len = len(tok.sot_sequence_including_notimestamps)
     # Real length: the whole text window (448 tokens, minus a small margin and the prompt).
@@ -151,16 +158,19 @@ def decode_many(model, tok, audios: List[np.ndarray], variable: bool, device: st
                 mel = torch.stack([log_mel_spectrogram(pad_or_trim(audios[i], samples), n_mels=model.dims.n_mels)
                                    for i in part])
                 for i, tokens in zip(part, greedy_decode_batch(model, mel.to(device), tok, max_new_tokens=max_new)):
-                    texts[i] = tok.decode(tokens).strip()
+                    kept = tokens if cut is None else cut_if_stuck(tokens, tok)
+                    if len(kept) < len(tokens):
+                        cut.append(i)
+                    texts[i] = tok.decode(kept).strip()
     finally:
         model.encoder.variable_length = False
     return texts
 
 
-def read_in_pieces(model, tok, audios: List[np.ndarray], device: str) -> List[str]:
+def read_in_pieces(model, tok, audios: List[np.ndarray], device: str, **guard) -> List[str]:
     """Long clips -> texts, read as separate 30 s pieces (the last one padded) and joined."""
     pieces = [[a[k : k + N_SAMPLES] for k in range(0, len(a), N_SAMPLES)] for a in audios]
-    texts = iter(decode_many(model, tok, [p for clip in pieces for p in clip], False, device))
+    texts = iter(decode_many(model, tok, [p for clip in pieces for p in clip], False, device, **guard))
     return [" ".join(next(texts) for _ in clip) for clip in pieces]
 
 
@@ -178,11 +188,17 @@ def openai_twin(model):
     return twin.to(next(model.parameters()).device).eval()
 
 
-def openai_long(reference, audio: np.ndarray) -> str:
-    """OpenAI's own way to read long audio: a 30 s window that moves along (greedy, no retries)."""
+def openai_long(reference, audio: np.ndarray, retry: bool = False) -> str:
+    """OpenAI's own way to read long audio: a 30 s window that moves along (greedy, no retries).
+
+    retry=True: with OpenAI's normal retries, which make random choices. The seed
+    is set for every clip, so the same audio gives the same text.
+    """
     fp16 = next(reference.parameters()).device.type == "cuda"
-    return reference.transcribe(audio, language="en", temperature=0.0, condition_on_previous_text=False,
-                                fp16=fp16)["text"]
+    if retry:
+        torch.manual_seed(0)
+    return reference.transcribe(audio, language="en", condition_on_previous_text=False, fp16=fp16,
+                                temperature=(0.0, 0.2, 0.4, 0.6, 0.8, 1.0) if retry else 0.0)["text"]
 
 
 def openai_normalizer() -> Callable[[str], str]:
@@ -196,22 +212,25 @@ def word_error_rate(pairs: List[List[str]], normalizer: Callable[[str], str]) ->
 
 
 def evaluate_model(model, tok, conds, lengths, short_variable: bool, device: str, reference=None,
-                   is_baseline: bool = False):
+                   is_baseline: bool = False, cuts: Optional[Dict[str, int]] = None):
     """-> ({row: transcripts as [reference, transcript] pairs}, seconds per minute of audio).
 
     `reference` is the same weights in OpenAI's own model, for the rows that use its long method.
+    Give a dict as `cuts` to switch the loop guard on: it gets the number of cut texts of our own rows.
     """
     texts, speed = {}, None
 
     def add(name, transcribe, items):
-        t0 = time.time()
-        written = transcribe([audio for audio, _ in items])
+        t0, cut = time.time(), []
+        written = transcribe([audio for audio, _ in items], **({} if cuts is None else {"cut": cut}))
+        if cuts is not None:
+            cuts[name] = len(cut)
         seconds = sum(len(audio) for audio, _ in items) / SAMPLE_RATE
         texts[name] = [[text, w] for (_, text), w in zip(items, written)]
         return (time.time() - t0) / (seconds / 60.0)
 
     def ours(variable):
-        return lambda audios: decode_many(model, tok, audios, variable, device)
+        return lambda audios, **guard: decode_many(model, tok, audios, variable, device, **guard)
 
     long_rows = {"long ~45s": conds["long ~45s"], **lengths}
     for name in CONDITIONS:
@@ -227,11 +246,17 @@ def evaluate_model(model, tok, conds, lengths, short_variable: bool, device: str
         add("long ~45s, 30s window", ours(False), conds["long ~45s"])
     for name, items in long_rows.items():
         if items and len(items[0][0]) > N_SAMPLES:
-            add(f"{name}, in 30s pieces", lambda audios: read_in_pieces(model, tok, audios, device), items)
+            add(f"{name}, in 30s pieces",
+                lambda audios, **guard: read_in_pieces(model, tok, audios, device, **guard), items)
     if reference is not None:
+        def openai(audios, cut=None):  # never cuts: OpenAI's own retries instead
+            return [openai_long(reference, a, **({} if cut is None else {"retry": True})) for a in audios]
+
         for name, items in long_rows.items():
             if items and len(items[0][0]) > N_SAMPLES:
-                add(f"{name}, OpenAI long method", lambda audios: [openai_long(reference, a) for a in audios], items)
+                add(f"{name}, OpenAI long method", openai, items)
+                if cuts is not None:
+                    del cuts[f"{name}, OpenAI long method"]
     return texts, speed
 
 
@@ -260,6 +285,9 @@ def main(argv=None):
                    help="minutes of audio per 'length' row (0 = leave these rows out)")
     p.add_argument("--short-mode", default="pad", choices=["pad", "variable"],
                    help="how short clips are fed: padded to 30 s (OpenAI way) or at real length")
+    p.add_argument("--loop-guard", action="store_true",
+                   help="cut a text that got stuck repeating itself, for every model; "
+                        "OpenAI's long method uses its own random retries instead")
     p.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
     p.add_argument("--out", default="eval_results.json")
     a = p.parse_args(argv)
@@ -272,25 +300,30 @@ def main(argv=None):
                              a.music_dir, a.noise_dir)
     lengths = build_lengths(ds, a.length_minutes, a.seed) if a.length_minutes > 0 else {}
     tok = get_tokenizer()
-    transcripts, speeds = {}, {}
+    transcripts, speeds, cuts = {}, {}, {}
     for label, path in [("baseline", a.base)] + [(Path(c).parent.name or Path(c).stem, c) for c in a.checkpoint]:
         while label in transcripts:
             label += "'"
         model = load_whisper(path, device=device)
         model.encoder.use_fast_attention()  # same output, faster on long clips
         print(f"evaluating {label} ...", flush=True)
+        if a.loop_guard:
+            cuts[label] = {}
         transcripts[label], speeds[label] = evaluate_model(model, tok, conds, lengths, a.short_mode == "variable",
-                                                           device, openai_twin(model), is_baseline=label == "baseline")
+                                                           device, openai_twin(model), is_baseline=label == "baseline",
+                                                           cuts=cuts.get(label))
     results = {}
     for title, normalizer in (("WER, our normaliser", normalize), ("WER, OpenAI normaliser", openai_normalizer())):
         results[title] = {label: {row: round(word_error_rate(pairs, normalizer), 2) for row, pairs in rows.items()}
                           for label, rows in transcripts.items()}
         print(format_table(results[title], title + " (lower is better)"), end="\n\n")
+    if cuts:
+        print(format_table(cuts, "Texts cut by the loop guard"), end="\n\n")
     print(format_table({k: {"seconds per minute of audio": v} for k, v in speeds.items()}, "Speed"))
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"results": results, "seconds_per_minute": speeds, "args": vars(a), "n": n,
-                               "device": device}, indent=2))
+    out.write_text(json.dumps({"results": results, "seconds_per_minute": speeds, "cut_texts": cuts,
+                               "args": vars(a), "n": n, "device": device}, indent=2))
     texts = out.with_suffix(".texts.json")
     texts.write_text(json.dumps(transcripts, indent=1), encoding="utf-8")
     print(f"wrote {out} and {texts}")
