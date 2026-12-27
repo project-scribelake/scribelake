@@ -113,46 +113,78 @@ TRAIN_ON_GPU.md                   step-by-step sheet for the GPU training runs
 
 Accuracy is always one number: **WER**, wrong words per 100 spoken words (lower is better).
 
-### After training (#5), on `dev-clean`
+### Final test (#5): `test-clean`
 
-These are **development** scores: we used them to choose settings, so they are a little optimistic, above all those with `--loop-guard`, which we added after G got stuck on these same clips. The final test (`test-clean` with songs and noise no run has heard) has not been run yet.
+Run once, on 2026-12-27, with speech, songs and noise that no run was trained on or chosen with. The model, the settings and the main comparison were written down before it started.
 
-`base.en` is OpenAI's unchanged model. B is trained on variable length (2 to 60 s) with music and noise. E is B with the CTC head, F is B with the tag head, and G has both. All four: 4000 steps, same data and same seed (in F and G about 1 clip in 10 is music or noise without speech). 200 clips per short row, padded to 30 s, OpenAI's text normaliser, `--loop-guard` on.
+`base.en` is OpenAI's unchanged model. B is trained on variable length (2 to 60 s) with music and noise. E is B with the CTC head, F is B with the tag head, and G has both. All four: 4000 steps, same data and same seed (in F and G about 1 clip in 10 is music or noise without speech). 500 clips per short row, padded to 30 s, OpenAI's text normaliser, `--loop-guard` on, `--allow-silence` not used.
 
 | | base.en | B | E | F | G |
 |---|---|---|---|---|---|
-| Clean | 4.16 | 3.44 | 3.54 | 3.44 | 3.61 |
-| Music 10 dB | 5.95 | 5.02 | 5.14 | 5.07 | 5.35 |
-| Music 0 dB | 21.91 | 16.03 | 15.93 | 16.68 | 16.61 |
-| Synthetic noise 10 dB | 7.96 | 6.42 | 6.42 | 6.58 | 6.72 |
-| Synthetic noise 0 dB | 33.36 | 26.96 | 26.66 | 27.05 | 27.15 |
-| Real noise 10 dB | 4.98 | 4.37 | 4.40 | 4.23 | 4.47 |
-| Real noise 0 dB | 13.77 | 11.07 | 11.03 | 11.30 | 11.17 |
-| **These 7 together** | 13.16 | 10.47 | 10.44 | 10.62 | 10.72 |
-| 60 s, one pass | 64.26 | 18.22 | 10.68 | 8.62 | 9.70 |
-| 90 s, one pass (longer than in training) | 95.42 | 56.99 | 55.15 | 59.78 | 59.44 |
-| 60 s, in 30 s pieces | 29.28 | 3.63 | 3.59 | 3.51 | 3.65 |
-| 90 s, in 30 s pieces | 27.82 | 3.32 | 3.56 | 3.50 | 3.62 |
+| Clean | 4.09 | 3.84 | 3.99 | 3.68 | 4.03 |
+| Music 10 dB | 5.18 | 4.84 | 4.85 | 4.83 | 4.97 |
+| Music 0 dB | 14.73 | 11.94 | 11.92 | 12.45 | 12.53 |
+| Synthetic noise 10 dB | 7.88 | 6.75 | 7.06 | 6.72 | 7.16 |
+| Synthetic noise 0 dB | 34.34 | 28.26 | 28.81 | 29.10 | 29.07 |
+| Real noise 10 dB | 5.67 | 5.02 | 5.20 | 5.29 | 5.31 |
+| Real noise 0 dB | 13.62 | 11.20 | 11.25 | 11.53 | 11.23 |
+| **These 7 together** | **12.21** | **10.26** | **10.44** | **10.51** | **10.62** |
+| The same without `--loop-guard` | 13.82 | 10.51 | 10.44 | 10.76 | 10.87 |
+| ~45 s, best way to read it | 3.37 | 3.58 | 3.87 | 3.78 | 3.84 |
+| 60 s, best way to read it | 3.76 | 3.73 | 4.40 | 3.76 | 4.48 |
+| 90 s, best way to read it | 4.66 | 4.37 | 4.32 | 4.17 | 4.34 |
+| 60 s, one pass | 62.36 | 17.81 | 14.35 | 12.86 | 11.69 |
+| 90 s, one pass (longer than in training) | 94.61 | 57.93 | 56.57 | 59.42 | 57.74 |
 
-- **Read long audio in 30 s pieces.** One pass is worse at 60 s and fails at 90 s. OpenAI's own long method gives `base.en` 3.75 (60 s) and 4.38 (90 s), and the differences to our pieces are within chance (G: -0.72 to 0.46 at 60 s, 30 clips; -3.18 to 0.70 at 90 s, 20 clips).
-- **Better than `base.en`:** all four, on the 7 short rows together (G: 1.85 to 3.03 points, 95% range). Row by row, G's lead is within chance on clean speech, music at 10 dB and real noise at 10 dB, and outside chance on the other four.
-- **G pays a little for doing everything:** 0.28 points worse than E (0.04 to 0.53), and level with B and F within chance.
-- **Without `--loop-guard`** the 7 together are 14.61, 10.47, 10.44, 10.64 and 11.95. One phrase repeated over and over in 2 of 1,400 clips costs G those 1.2 points.
+"Best way to read it": our models in 30 s pieces, `base.en` with OpenAI's long method and its retries. The three long rows have 50, 75 and 50 clips.
+
+- **Main result:** on the 7 short rows together, G makes 1.60 fewer errors per 100 words than `base.en` (95% range 1.19 to 2.03). Without the guard it is 2.95 fewer (1.85 to 4.19). B, E and F are better than `base.en` too (1.95, 1.77 and 1.70).
+- **The gain is in loud music and in noise, not on clean speech.** Row by row, G's lead is outside chance for music at 0 dB, both synthetic noises and real noise at 0 dB. Clean (-0.06, range -0.50 to 0.39), music at 10 dB and real noise at 10 dB are within chance.
+- **B has the lowest WER with the guard.** G is 0.35 behind it (0.17 to 0.53). Without the guard, E is lowest and G is within chance of B. We trained each model once, so part of these small gaps can be luck. G's distance to E and F is within chance.
+- **No gain on long clean audio.** Read in the best way, 11 of the 12 comparisons with `base.en` are within chance. The other one, F at 90 s (0.49 better, 0.02 to 1.02), is only just outside. At 60 s, E and G wrote one long passage twice, which `--loop-guard` does not catch.
+- **Do not read long audio in one pass.** It is worse at 60 s and fails at 90 s for every model.
 
 What else G gives:
 
 | | G | To compare |
 |---|---|---|
-| Word starts within 50 ms, clean speech, correct text given | 94.8% | 44.9%: `base.en`, cross-attention + DTW |
-| Word ends within 50 ms | 82.1% | 46.7% |
-| Speech tag, F1 per 20 ms | 0.988 | 0.704: always saying yes |
-| Music tag | 0.879 | 0.531 |
-| Noise tag (finds only 19% of quiet noise) | 0.789 | 0.544 |
-| Words written per minute when nobody speaks, `--allow-silence`: music, singing, noise | 0.2, 0, 0 | 16, 135, 45: `base.en` without OpenAI's silence filter. Some of the 135 are really sung words |
+| Word starts within 50 ms, clean speech, correct text given | 93.3% | 43.2%: `base.en`, cross-attention + DTW |
+| Word ends within 50 ms | 83.4% | 45.0% |
+| Word starts within 50 ms, synthetic noise at 0 dB | 85.4% | 40.4% |
+| Speech tag, F1 per 20 ms, all 820 clips | 0.984 | 0.823: always saying yes |
+| Music tag | 0.848 | 0.548 |
+| Noise tag | 0.667 | 0.427 |
+| Word confidence: how well it ranks right above wrong words (AUROC) | 0.951 | 0.5: guessing |
+| Word confidence: average gap to the real share of right words (ECE) | 0.003 | 0.019: before the fitted scale and shift |
+| Words written per minute when nobody speaks, `--allow-silence`: music, singing, noise | 0, 4.9, 0 | 20, 182, 43: `base.en` without OpenAI's silence filter |
 
-The word times are after removing each method's constant shift, measured on other dev clips. The tag clips are our own mixes, partly without speech.
+**Tags:** 120 of the 820 clips have no speech, and there music and noise are easy to hear. On the 700 clips with speech alone, F1 is 0.704 for music and 0.490 for noise (always yes: 0.400 and 0.396). Behind speech, G finds only 19% of the noise at 10 dB, and it sometimes mixes the two up: loud music is also called noise in 28 to 38% of the frames.
 
-Runs A and C had only 1000 steps, and A also had 4 encoder tensors frozen by mistake, so they are not in the table. After 1000 steps, freezing 2 layers (C) made no clear difference to B on short clips.
+**Nobody speaks:** 14 of `base.en`'s 120 clips are stuck, and there is no loop guard in these numbers. Without the stuck clips it writes 12, 98 and 7 words per minute. G had no stuck clip.
+
+**Confidence** is Whisper's usual word probability. Our part is only the scale and shift.
+
+The word times are after removing each method's constant shift, measured on `dev-clean`. The scale and shift of the confidence come from `dev-clean` too. The 4.9 comes from 1 song of 40, and both numbers for singing can contain really sung words. With `--allow-silence`, G wrote nothing in 1 of 700 clips with speech (music louder than the voice).
+
+**What this test does not show:** more clips give more sentences, but not more kinds of songs, noises or speakers. All speech is read aloud from books, and the music and noise are mixed in by us.
+
+**All runs on development data** (`dev-clean`, 200 clips, used to choose settings, without `--loop-guard`):
+
+| Run | Steps | Clean | Music 0 dB | Synthetic noise 0 dB | Real noise 0 dB | 7 together | 60 s, one pass |
+|---|---|---|---|---|---|---|---|
+| base.en | - | 4.16 | 21.91 | 43.55 | 13.77 | 14.61 | 64.26 |
+| A: fixed 30 s windows | 1000 | 3.98 | 17.79 | 32.22 | 12.14 | 11.93 | 52.19 |
+| B: variable length | 1000 | 3.56 | 18.33 | 32.31 | 12.47 | 11.89 | 187.05 |
+| C: B, 2 layers frozen | 1000 | 3.63 | 19.07 | 32.80 | 12.14 | 12.09 | 196.17 |
+| B again | 4000 | 3.44 | 16.03 | 26.96 | 11.07 | 10.47 | 22.71 |
+| D: B with rotary positions | 4000 | 9.03 | 42.34 | 47.64 | 37.96 | 30.05 | 12.33 |
+| E: B with word times | 4000 | 3.54 | 15.93 | 26.66 | 11.03 | 10.44 | 10.68 |
+| F: B with tags | 4000 | 3.44 | 16.68 | 27.15 | 11.30 | 10.64 | 8.62 |
+| G: B with both | 4000 | 3.61 | 16.61 | 31.80 | 15.07 | 11.95 | 9.70 |
+
+- Compare only runs with the same number of steps. A and the first B also had 4 encoder tensors frozen by mistake.
+- Short clips are padded to 30 s here, for every run. Only D suffers from it: at real length D is better (clean: 4.95), but still worse than B.
+- G got stuck in 2 clips, which is why we added `--loop-guard`. With it, base.en, B, E, F and G have 13.16, 10.47, 10.44, 10.62 and 10.72 for the 7 together: G's lead over `base.en` was larger here than in the final test (2.43 against 1.60).
 
 ### Before training
 
@@ -176,10 +208,14 @@ The music rows used a crude built-in synthetic music, not real songs.
 
 ## Plan
 
-Runs A to G are trained and scored on development data (commands in [TRAIN_ON_GPU.md](TRAIN_ON_GPU.md)). Next: one final test on `test-clean`, `data/music-test` and `data/noise-test`, with every setting fixed before it starts.
+Runs A to G are trained and the final test is done (commands in [TRAIN_ON_GPU.md](TRAIN_ON_GPU.md)). **Use G**, with the loop guard, silence allowed, and long audio in 30 s pieces. B's text is slightly better, but B writes 39 to 136 words per minute when nobody speaks (on `dev-clean`), so it only fits audio that always contains speech.
+
+Choose any later change on `dev-clean`: `test-clean` has now been used.
 
 ## Still open
 
+- One function that reads audio of any length the way we recommend for G. The parts exist, but in different places: 30 s pieces only in `evaluate.py`, `allow_silence` only in `decode.py`'s `greedy_decode`, and `transcribe_audio` reads the first 30 s by default.
+- A passage written twice in a row, and quiet noise behind speech.
 - Issue #2 evaluation: WER and timestamp error on about 70 LibriSpeech clips. Timestamp error needs reference word times, which LibriSpeech does not include.
 - Save the encoder's internal features with timestamps, for the core.
 - A `VoiceExpert` class that returns shared records, and phrase search.

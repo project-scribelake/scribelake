@@ -128,7 +128,7 @@ The GPU does not repeat a run exactly: two identical B tests differed by about 0
 ## 4. Compare everything
 
 ```powershell
-python -m scribelake_voice.train.evaluate --checkpoint runs/B/model.pt --checkpoint runs/E/model.pt --checkpoint runs/F/model.pt --checkpoint runs/G/model.pt --root data/librispeech/LibriSpeech/test-clean --n 200 --length-minutes 30 --music-dir data/music-test --noise-dir data/noise-test --loop-guard --out runs/eval.json
+python -m scribelake_voice.train.evaluate --checkpoint runs/B/model.pt --checkpoint runs/E/model.pt --checkpoint runs/F/model.pt --checkpoint runs/G/model.pt --root data/librispeech/LibriSpeech/test-clean --n 500 --length-minutes 75 --music-dir data/music-test --noise-dir data/noise-test --loop-guard --out runs/eval.json
 ```
 
 To choose settings, use `dev-clean`, `data/music-val` and `data/noise-val` instead. Look at `test-clean` only for the final numbers.
@@ -140,7 +140,7 @@ The original `base.en` is added automatically as the first column ("baseline"). 
 
 Add `--short-mode variable` for a second table where the noisy short clips are also read at their real length. All transcripts are saved next to the scores.
 
-**Stuck text:** in loud noise a model sometimes repeats one phrase again and again, and a few such clips can decide a whole row. `--loop-guard` cuts the text there, for every model, and prints how many texts were cut. OpenAI's long method then uses its own random retries instead. Show the table with and without it.
+**Stuck text:** in loud noise a model sometimes repeats one phrase again and again, and a few such clips can decide a whole row. `--loop-guard` cuts the text there, for every model, and prints how many texts were cut. OpenAI's long method then uses its own random retries instead. Show the table with and without it (two runs).
 
 ## 5. Send back
 
