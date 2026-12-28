@@ -295,6 +295,18 @@ The 25% mix has the lowest score, but its tags fail the rule, probably because t
 - With 25% or 50% G, "SpaceX" is written right 6 times, as often as with `base.en`. With 75% it is right once, with G never. All 6 are in one video.
 - 11 videos are still a small test. Two more were left out: one has on-screen text as captions, not speech, and in the other every caption line is repeated (dropped before any model read it).
 
+**New heads for the 25% mix.** We trained only its word-time and tag heads again (`--heads-only`: 4000 steps with G's data and settings, every other weight stays the same to the last bit). The marks to pass were written down before the start:
+
+| `dev-clean` | needed | 25% mix, G's heads | 25% mix, new heads | G |
+|---|---|---|---|---|
+| Speech F1 | 0.95 | 0.884 | 0.951 | 0.975 |
+| Music F1 | 0.844 | 0.701 | **0.772** | 0.874 |
+| Noise F1 | 0.783 | 0.712 | **0.751** | 0.813 |
+| Word starts within 50 ms | 93.2% | 94.2% | **93.1%** | 92.8% |
+
+- **It did not pass.** Music and noise are clearly too low, word starts by 0.1 points. Each head is one small layer that can only use what the encoder already gives it. That may be the limit here, but we did not test it. The videos chosen for a last check were not read.
+- **Many of the 241 words "without speech" are probably sung.** 153 of them are in 4 clips from 4 different songs. All 4 songs are marked as having singing, and the words read like lyrics (not checked against the songs). G's speech tag still says that nobody speaks at 68 of these 153, and at all 88 words in the other 36 clips. In 140 clips with speech it would wrongly drop 2 of 2362 right words. The new heads' own speech tag catches 114 of the 241 words and drops none of the 2362.
+
 ### Before training
 
 **Baseline (OpenAI's `base.en`, unchanged).** Small CPU test on 20 LibriSpeech sentences only, so treat as a first look:
@@ -324,7 +336,7 @@ Choose any later change on `dev-clean`: `test-clean` has now been used.
 ## Still open
 
 - Better text on real videos: train again with modern speech added. And a larger test with real videos.
-- Train only the word-time and tag heads again on the 25% mix (see "Mixing G with `base.en`"). Its text is about as good as `base.en`'s on the choosing videos and better on `dev-clean`, but it also writes words when nobody speaks, which new heads alone do not fix. It needs new unseen videos for a last check.
+- Use two models together: text from the 25% mix, tags and word times from G. It needs no training but about twice the memory, and it is not built or measured yet.
 - A passage written twice in a row, and quiet noise behind speech.
 - Issue #2 evaluation: WER and timestamp error on about 70 LibriSpeech clips. Timestamp error needs reference word times, which LibriSpeech does not include.
 - Save the encoder's internal features with timestamps, for the core.
