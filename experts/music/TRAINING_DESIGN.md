@@ -243,5 +243,6 @@ Test clips (`data/frozen2/test`), scored once for each model:
 - **Better than `ft1`:** speech, and music no longer taken for speech. **Not better:** music F1, which is
   the same within the uncertainty of the test.
 - **Still open:** singing is often marked as speech. In training, the speech answer is not scored where a
-  song with singing plays and nobody talks, so the model was never told what singing is. OpenBMAT is not
-  tested yet.
+  song with singing plays and nobody talks, so the model was never told what singing is. Pauses in the
+  talking while music plays are often marked as speech too (63.1% of only 35 s in the validation mixes;
+  `ft1` 74.5%, original 70.2%). OpenBMAT is not tested yet.

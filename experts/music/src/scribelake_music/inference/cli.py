@@ -1,7 +1,7 @@
 """Find when music and when speech is playing in an audio or video file.
 
-    python -m scribelake_music.inference.cli clip.wav --checkpoint runs/ft1/best.pt
-    python -m scribelake_music.inference.cli clip.wav --checkpoint runs/ft1/best.pt --out clip.json
+    python -m scribelake_music.inference.cli clip.wav --checkpoint runs/ft2/best.pt
+    python -m scribelake_music.inference.cli clip.wav --checkpoint runs/ft2/best.pt --out clip.json
 
 Prints JSON. It says WHEN music plays, not which song it is or who owns it.
 """

@@ -7,32 +7,30 @@ not the training code or the datasets.
 It does **not** know which song it is, who owns it, or whether it may be used. That is the job of
 blocks 3 and 4 in [README.md](README.md), which are not built yet.
 
-## Read this first: clean music is also marked as speech
+## Read this first: singing is often marked as speech
 
-With the checkpoint `runs/ft1/best.pt`, **trust the music answer, but not the speech answer
-where music plays.** A song file or an intro usually comes out as `music_and_speech`, even when
-nobody talks or sings:
+Use the checkpoint `runs/ft2/best.pt` (second version, 2026-12-28). **Trust the music answer. Trust the
+speech answer too, except in songs with singing:** there it is wrong about half of the time.
 
-| Validation songs playing alone, 10 s each | marked as music | marked as speech |
-|---|---|---|
-| 18 songs without singing | 99.6% of the time | **88.4%** |
-| 45 songs with singing | 99.6% | **93.5%** |
-| the songs without singing, plus background noise 10-25 dB below them | 99.6% | 1.6% |
-| the songs without singing, original PANNs model | 100.0% | 0.7% |
+| Validation songs playing alone, 10 s each: marked as speech | this model | first model (`runs/ft1`) | original PANNs |
+|---|---|---|---|
+| 18 songs without singing | **9.5%** of the time | 88.4% | 0.5% |
+| 45 songs with singing | **54.5%** | 93.5% | 7.8% |
+| the songs without singing, plus background noise 10-25 dB below them | 9.0% | 1.6% | 5.3% |
 
-The reason is the training data. Clips without speech always had a steady background noise that is
-easy to hear, 10-25 dB below the sound. In clips with speech it was almost silent, 40-55 dB below, and
-only 3 in 10 of them got extra noise. So the model learned "clean background = speech". It also
-works the other way round: with steady noise 10-25 dB below the voice, the model finds 90.5% of the
-speech instead of 98.2%, and 86.1% instead of 98.6% when music plays as well. The speech F1 of 97.8 on
-our test clips does not show the problem, because it leaves out the moments with music and no speech.
+It marks 99.6-100.0% of these clean songs as music. The errors without singing are not spread evenly:
+11 of the 18 songs have none, and 2 songs have 70% of them.
 
-Until the model is trained again on better mixes:
+- Do not use the speech answer alone to decide where the Voice Expert should listen: songs with
+  singing would be sent there too.
+- `--speech-threshold 0.9` helps only in part: speech on clean songs drops from 9.5% to 3.0% without
+  singing and from 54.5% to 37.6% with singing. But it then finds only 86.3-91.9% of the real speech
+  instead of 96.8-98.1%.
+- The first model needed a silent background to work well on speech. This one does not: with steady
+  noise 10-25 dB below the voice it finds 96.8% of the speech (first model: 90.5%), and 97.2% when music
+  plays as well (first model: 86.1%).
 
-- Do not use the speech answer to decide where the Voice Expert should listen.
-- `--speech-threshold 0.9` helps in part: speech on clean songs without singing drops from
-  88.4% to 14.7% of the time (with singing: from 93.5% to 56.4%). But it then finds only
-  89.3-91.9% of the real speech instead of 98.2-99.1%.
+Test results and how the model was chosen: [TRAINING_DESIGN.md](TRAINING_DESIGN.md), section 8.
 
 ## Install
 
@@ -48,14 +46,14 @@ winget install Gyan.FFmpeg
 - The second line installs PyTorch for an NVIDIA GPU. Without one, use `pip install torch`.
 - ffmpeg is needed for MP3, OGG, M4A and videos, not for WAV, FLAC and AIFF. Open a new terminal
   after installing it.
-- The checkpoint `runs/ft1/best.pt` (323 MB) is not in git. Get it from whoever trained it. To check it,
-  `Get-FileHash runs\ft1\best.pt` must show
-  `DFB38844404DD37A2882A7C2C6DDDE78B820A57456699D8DB7429223BCABF4BB`.
+- The checkpoint `runs/ft2/best.pt` (323 MB) is not in git. Get it from whoever trained it. To check it,
+  `Get-FileHash runs\ft2\best.pt` must show
+  `E748EE4CAF60347B9DE9FBEF2F3EAAB9AF015155390331E3B30885EE59C7C20F`.
 
 ## Use it from the command line
 
 ```powershell
-.\.venv\Scripts\python -m scribelake_music.inference.cli "D:\videos\talk.mp4" --checkpoint runs/ft1/best.pt --out talk.json
+.\.venv\Scripts\python -m scribelake_music.inference.cli "D:\videos\talk.mp4" --checkpoint runs/ft2/best.pt --out talk.json
 ```
 
 The GPU is used if there is one. Without `--out` the JSON is printed. To save it, use `--out` and not
@@ -74,9 +72,9 @@ The GPU is used if there is one. Without `--out` the JSON is printed. To save it
 ```python
 from scribelake_music.inference import MusicSpeechPredictor, predict_audio
 
-result = predict_audio("talk.mp4", checkpoint="runs/ft1/best.pt")
+result = predict_audio("talk.mp4", checkpoint="runs/ft2/best.pt")
 
-predictor = MusicSpeechPredictor("runs/ft1/best.pt", device="cuda", batch_size=8)
+predictor = MusicSpeechPredictor("runs/ft2/best.pt", device="cuda", batch_size=8)
 results = [predictor.predict(path) for path in ("a.mp4", "b.wav")]
 ```
 
@@ -89,18 +87,17 @@ file has no usable sound, or needs ffmpeg), `CheckpointError` (not our checkpoin
 
 ## What you get
 
-The real answer for a 10 s validation clip, in which music plays from 4.4 to 9.1 s:
+The real answer for a 10 s validation clip, in which music plays from 1.8 to 5.9 s:
 
 ```json
 {
   "audio_duration": 10.0,
   "sample_rate": 32000,
-  "thresholds": {"music": 0.6153884530067444, "speech": 0.35751181840896606},
+  "thresholds": {"music": 0.5267909169197084, "speech": 0.5360912084579468},
   "predictions": [
-    {"start_time": 0.0, "end_time": 0.32, "music_probability": 0.0036, "speech_probability": 0.0655, "condition": "neither"},
-    {"start_time": 0.32, "end_time": 4.48, "music_probability": 0.0547, "speech_probability": 0.9792, "condition": "speech_only"},
-    {"start_time": 4.48, "end_time": 9.6, "music_probability": 0.946, "speech_probability": 0.858, "condition": "music_and_speech"},
-    {"start_time": 9.6, "end_time": 10.0, "music_probability": 0.2424, "speech_probability": 0.9983, "condition": "speech_only"}
+    {"start_time": 0.0, "end_time": 1.6, "music_probability": 0.0145, "speech_probability": 0.9045, "condition": "speech_only"},
+    {"start_time": 1.6, "end_time": 6.08, "music_probability": 0.9413, "speech_probability": 0.9936, "condition": "music_and_speech"},
+    {"start_time": 6.08, "end_time": 10.0, "music_probability": 0.0196, "speech_probability": 0.9889, "condition": "speech_only"}
   ]
 }
 ```
@@ -120,18 +117,19 @@ The real answer for a 10 s validation clip, in which music plays from 4.4 to 9.1
    part gets an answer.
 4. **Score** each window with the fine-tuned CNN14. It gives one probability for music and one for speech
    for every 0.32 s. Decision k of a window covers its start + 0.32 k to its start + 0.32 (k + 1) seconds.
-5. **Decide**: music is on from 0.6154 and speech from 0.3575. Training chose these values on the
-   validation clips and stored them in the checkpoint.
+5. **Decide**: music is on from 0.5268 and speech from 0.5361. These values were chosen on the
+   validation clips and are stored in the checkpoint.
 6. **Join**: gaps and then sounds under 0.5 s are ignored, except at the start and end of the file.
    Neighbours with the same condition become one segment.
 
-**How exact are the times?** The model decides in steps of 0.32 s. On the validation clips it finds 394 of
-400 music parts. 94.2% of their starts and 93.5% of their ends are within 0.5 s of the truth, without a
+**How exact are the times?** The model decides in steps of 0.32 s. On the validation clips it finds 493 of
+500 music parts. 93.5% of their starts and 93.1% of their ends are within 0.5 s of the truth, without a
 shift to one side.
 
 ## Speed and memory
 
-Measured on a laptop with an RTX 4050 (6 GB), with the model already loaded. Starting the program
+Measured on a laptop with an RTX 4050 (6 GB), with the first model already loaded
+(the second one is the same network with other weights). Starting the program
 takes longer than this, so a server should keep one `MusicSpeechPredictor` and use it again.
 
 | | time | GPU memory |
@@ -147,7 +145,8 @@ If the GPU has too little free memory, the batch is halved and tried again.
 
 - **Real broadcasts are not tested yet.** All numbers are from our own mixes. OpenBMAT will be the test
   on real TV audio.
-- **Singing is often marked as speech**, and so are pauses between words while music plays.
+- **Singing is often marked as speech** (see the top of this page), and so are pauses in the talking while
+  music plays: 63% of that time in our validation mixes, but measured on only 35 s.
 - **It works on files.** Pieces of a stream can be sent one by one, but every piece starts again at 0 s.
 - The training sounds had nothing above 8 kHz, so the model has never heard what is there.
 
@@ -157,7 +156,5 @@ If the GPU has too little free memory, the batch is halved and tried again.
 .\.venv\Scripts\python -m pytest tests/test_inference.py -q
 ```
 
-Expected: 91 passed, 1 xfailed. The expected failure (`xfailed`) is the clean music problem from the
-top of this page. When a new checkpoint solves it, pytest reports that test as failed, with `XPASS`:
-then remove its `xfail` mark. Without the checkpoint, the validation clips or ffmpeg, the tests that
+Expected: 92 passed. Without the checkpoint, the validation clips or ffmpeg, the tests that
 need them are skipped.

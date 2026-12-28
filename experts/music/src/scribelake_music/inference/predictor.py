@@ -1,11 +1,11 @@
 """Run the detector over a file of any length.
 
-    predictor = MusicSpeechPredictor("runs/ft1/best.pt")   # loads the model once
+    predictor = MusicSpeechPredictor("runs/ft2/best.pt")   # loads the model once
     predictor.predict("clip.wav")                          # then as often as you like
 
 or, for one call that remembers the model for the next one:
 
-    predict_audio("clip.wav", checkpoint="runs/ft1/best.pt")
+    predict_audio("clip.wav", checkpoint="runs/ft2/best.pt")
 
 This finds out WHEN music and speech are playing. It does not know which song it
 is or who owns it.

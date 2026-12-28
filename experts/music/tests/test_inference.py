@@ -6,7 +6,7 @@ answer is known to the sample, and neither weights nor datasets are needed.
 
 The tests at the end use the trained checkpoint on frozen VALIDATION clips and are
 skipped if those files are not here. The test set is never used. They check that
-the pipeline works, not how good the model is (that is in runs/ft1_test.json).
+the pipeline works, not how good the model is (that is in runs/ft2_test.json).
 """
 
 import ast
@@ -35,8 +35,8 @@ from scribelake_music.inference import predictor as R
 from scribelake_music.train import detector, mix
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECKPOINT = Path(os.environ.get(L.CHECKPOINT_VARIABLE) or ROOT / "runs" / "ft1" / "best.pt")
-VAL = ROOT / "data" / "frozen" / "val"
+CHECKPOINT = Path(os.environ.get(L.CHECKPOINT_VARIABLE) or ROOT / "runs" / "ft2" / "best.pt")
+VAL = ROOT / "data" / "frozen2" / "val"
 SPLITS = ROOT / "data" / "splits.json"
 needs_checkpoint = pytest.mark.skipif(not CHECKPOINT.is_file(), reason="no trained checkpoint here")
 needs_clips = pytest.mark.skipif(not (VAL / "set.json").is_file(), reason="frozen validation clips not made")
@@ -600,16 +600,18 @@ def test_silence_is_neither(trained, tmp_path):
 @pytest.mark.parametrize("clip, conditions", [
     ("speech_only_0000", {"neither", "speech_only"}),
     ("speech_only_0001", {"neither", "speech_only"}),
-    # The first two clips with songs without singing. Like all music in training they have
-    # faint background noise; see test_clean_music_is_not_speech for music without it.
-    ("music_quiet_alone_0004", {"neither", "music_only"}),
-    ("music_quiet_alone_0009", {"neither", "music_only"}),
-    ("music_equal_0000", {"neither", "speech_only", "music_and_speech"}),
-    ("music_louder_0000", {"neither", "speech_only", "music_and_speech"}),
+    # The first two of these clips whose songs have no singing. Like all music in training they have
+    # background noise; see test_clean_music_is_not_speech for music without it.
+    ("music_quiet_alone_0000", {"neither", "music_only"}),
+    ("music_quiet_alone_0005", {"neither", "music_only"}),
+    # In these two the speaker pauses while the music plays, so all four are right at some time.
+    ("music_equal_0000", {"neither", "music_only", "speech_only", "music_and_speech"}),
+    ("music_louder_0000", {"neither", "music_only", "speech_only", "music_and_speech"}),
     ("noise_only_0000", {"neither"}),
     ("noise_only_0001", {"neither"}),
 ])
 def test_real_sounds(trained, truth, clip, conditions):
+    assert conditions == {P.CONDITIONS[bool(music), bool(speech)] for music, speech in truth[clip]}
     result = trained.predict(VAL / f"{clip}.wav")
     assert {s["condition"] for s in result["predictions"]} <= conditions
     assert agreement(result, truth[clip]).min() > 0.85
@@ -628,7 +630,7 @@ def test_a_short_real_clip(trained, tmp_path, clip, seconds, condition):
 
 
 LONG = ["speech_only_0000", "music_equal_0000", "noise_only_0000", "music_louder_0000",
-        "music_quiet_alone_0004", "speech_only_0001", "music_much_quieter_0000", "noise_only_0001"]
+        "music_quiet_alone_0000", "speech_only_0001", "music_much_quieter_0000", "noise_only_0001"]
 
 
 @pytest.fixture(scope="module")
@@ -669,9 +671,8 @@ def test_the_gpu_gives_the_same_answer(long_answer, long_recording):
 
 
 @needs_checkpoint
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="known flaw of this checkpoint: it takes clean music for music and speech (INFERENCE.md)")
 def test_clean_music_is_not_speech(trained, tmp_path):
+    """The first model (runs/ft1) failed this: it took any clean background for speech."""
     if not SPLITS.is_file():
         pytest.skip("datasets not downloaded")
     splits = json.loads(SPLITS.read_text("utf-8"))
