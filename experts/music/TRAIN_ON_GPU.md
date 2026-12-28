@@ -4,13 +4,14 @@ For whoever runs the training. Finish Part A of issue #7 first (all tests pass, 
 skipped, and torch sees the GPU). Run everything in PowerShell from `experts\music`,
 on branch `a3-music`. Why things are done this way: [TRAINING_DESIGN.md](TRAINING_DESIGN.md).
 
-You need about 45 GB of free disk. **Nothing here has run on a GPU yet**, so please report
-any error with its full message.
+You need about 45 GB of free disk. All steps have run on a laptop with an RTX 4050 (6 GB), where the
+training took 40 minutes with `--workers 8`. They have not run on the 4080 yet, so please report any error
+with its full message.
 
 ```powershell
 git pull
 .\.venv\Scripts\python -m pip install -e ".[dev,reference]"
-.\.venv\Scripts\python -m pytest -q      # expected: 373 passed, 16 skipped (no trained model yet). Without ffmpeg: 368 and 21
+.\.venv\Scripts\python -m pytest -q      # expected: 398 passed, 17 skipped (no trained model yet). Without ffmpeg: 393 and 22
 ```
 
 ## 1. Data (once)
@@ -73,6 +74,7 @@ command with `--resume` added. Keep the laptop plugged in and switch off sleep m
 
 This prints the before and after table. If there is no `best.pt`, no checkpoint kept false
 alarms as low as the original. That is a result too: report it, and do not test other checkpoints.
+This happened on 2026-12-28; [TRAINING_DESIGN.md](TRAINING_DESIGN.md), section 8, says how `runs/ft2/best.pt` was made then.
 
 ## 7. Real TV audio: OpenBMAT, once (needs approved access)
 

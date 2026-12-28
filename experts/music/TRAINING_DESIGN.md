@@ -7,7 +7,7 @@ Full-band music (such as FMA) is a possible next experiment, not part of this on
 our mixes only clips with speech had a clean background. Changed: one background rule for all clips,
 more normal music alone (also in val and test), false speech in music is scored, and a new
 best-checkpoint rule. The new clips are in `data/frozen2`. Results of the two versions are measured on
-different clips, so they cannot be compared directly.
+different clips, so they cannot be compared directly. Section 8 has both versions on the same clips.
 
 Goal: answer "is music playing?" and "is speech playing?" over time, better than
 the original PANNs on music under speech and on very quiet music, with no more
@@ -194,7 +194,8 @@ hashes. The evaluator refuses changed files.
 - 6,000 steps at batch 16, bf16. Validate every 500 steps.
 - **Best checkpoint:** highest average validation music F1 among checkpoints whose
   validation speech-only false alarms are no higher, and speech F1 no lower, than at step 0
-  (the original). If none qualifies, we report that and do not lower the bar.
+  (the original). If none qualifies, we report that and do not lower the bar. In the second version
+  none did; section 8 says what we did then.
 - Each run saves arguments, seed, commit, split hash, loss, step time and peak memory.
   Resume restores model, optimizer, schedule, random state and step.
 
@@ -208,3 +209,39 @@ hashes. The evaluator refuses changed files.
 | D | written findings with file, line and evidence |
 
 All 23 existing tests must still pass. New tests use small generated audio, on CPU, without downloads.
+
+## 8. Result of the second version (2026-12-28)
+
+**The rule of section 6 chose no checkpoint.** All 12 had more false alarms on validation speech than the
+original (1.62-2.71% against 1.21%), each at the threshold with its best music F1. At the last
+one, all false alarms were in 4 of the 100 speech-only clips.
+
+**We then changed how the music threshold is chosen, after seeing these validation results.** The
+maintainer approved it before the test clips were scored. We took the weights of the last step (6,000)
+and raised the music threshold from 0.3599 to 0.5268, the lowest value with no more validation false
+alarms than the original (1.20%). `evaluate.py` had this calculation from the start, as its "matched
+false alarms" rows. The limits on false alarms and speech F1 stayed the same. The cost is 0.17 points
+of validation music F1 (95.09 to 94.92). The result is `runs/ft2/best.pt`.
+
+Test clips (`data/frozen2/test`), scored once for each model:
+
+| | original PANNs | first model (`ft1`) | second model (`ft2`) |
+|---|---:|---:|---:|
+| Music louder than speech, F1 | 93.8 | 97.0 | **97.3** |
+| Music equal to speech, F1 | 93.7 | 96.4 | **96.5** |
+| Music much quieter than speech, F1 | 83.5 | 93.3 | **92.9** |
+| Very quiet music alone, F1 | 92.7 | 98.2 | **97.8** |
+| Mean of these four | 90.9 | 96.2 | **96.1** |
+| False alarms, speech only | 1.1% | 0.5% | **0.2%** |
+| False alarms, noise only | 8.5% | 4.2% | **1.6%** |
+| Speech F1 | 91.3 | 93.7 | **96.4** |
+| Music without singing, alone, marked as speech | 5.6% | 20.4% | **2.7%** |
+| Songs with singing, alone, marked as speech | 36.6% | 55.0% | **44.8%** |
+
+- The last column uses the raised music threshold. The other two use their best music F1 on validation.
+  With the same raising, `ft1` has a mean of 96.3, and 0.1% and 3.3% false alarms.
+- **Better than `ft1`:** speech, and music no longer taken for speech. **Not better:** music F1, which is
+  the same within the uncertainty of the test.
+- **Still open:** singing is often marked as speech. In training, the speech answer is not scored where a
+  song with singing plays and nobody talks, so the model was never told what singing is. OpenBMAT is not
+  tested yet.
