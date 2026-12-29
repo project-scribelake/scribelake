@@ -1,0 +1,23 @@
+# environments and build output
+.venv/
+*.egg-info/
+__pycache__/
+.pytest_cache/
+
+# datasets, model weights, reference code, generated outputs: never committed
+data/*
+!data/.gitkeep
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.onnx
+*.npz
+*.wav
+
+# videos
+*.mp4
+*.mpg
+*.avi
+*.mov
+*.mkv

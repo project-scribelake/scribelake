@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "scribelake-lips"
+version = "0.1.0"
+description = "ScribeLake lips expert: lip reading with our own rebuild of Auto-AVSR (visual only)"
+requires-python = ">=3.10"
+dependencies = [
+    "torch",
+    "numpy",
+    "opencv-python",
+    # 0.10.21 is the newest mediapipe that still has the "solutions" face
+    # detector the original Auto-AVSR code calls (newer ones removed it).
+    "mediapipe==0.10.21",
+    "sentencepiece",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+# Only for Step 0 and the parity tests: what the ORIGINAL Auto-AVSR code
+# (cloned into data/reference/auto_avsr) needs to run, plus gdown to fetch
+# the checkpoint from Google Drive.
+reference = [
+    "torchvision",
+    "torchaudio",
+    "pytorch-lightning",
+    "scikit-image",
+    "av",
+    "gdown",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"*" = ["*.npy", "*.model", "*.txt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
