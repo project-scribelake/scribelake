@@ -68,7 +68,8 @@ free replacement**.
 **Live stream:** run blocks 1 to 4 on each chunk and warn the streamer at once.
 (How we take in the stream is decided later.)
 
-Block 1 already runs on any audio or video file: see [INFERENCE.md](INFERENCE.md).
+Block 1 already runs on any audio or video file: see [INFERENCE.md](INFERENCE.md). Tested on real TV audio:
+[results/openbmat](results/openbmat/evaluation_report.md). Blocks 3 to 5 are not built yet.
 
 ## The blocks, simply
 

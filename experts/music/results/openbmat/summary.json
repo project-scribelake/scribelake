@@ -1,0 +1,1002 @@
+{
+ "format": 1,
+ "date": "2026-12-31T12:58:25+05:30",
+ "dataset": {
+  "path": "data/OpenBMAT.zip",
+  "recordings_in_dataset": 1647,
+  "recordings_evaluated": 1647,
+  "limit": 0,
+  "hours": 27.446571111111112,
+  "failed": {},
+  "checked_against_paper": true,
+  "audio_sha256": "13b1b0d262f1bfa6b8232c2ab6864880b9ee6b4ab977dbc667530a350b71ed3e",
+  "annotators": [
+   "annotator_a",
+   "annotator_c",
+   "annotator_d"
+  ],
+  "agreement": {
+   "files": 1647,
+   "full_agreement_pct": 94.77617891115159,
+   "no_music_pct": [
+    50.02398599460811,
+    48.943563687268785,
+    50.34435589305526
+   ]
+  },
+  "labels_sha256": "2aedcb7844f702c70aa99fc7ee2648023cdad5e0e98a16b2f84848ccdba1add0"
+ },
+ "models": {
+  "ours": {
+   "checkpoint": "runs/ft2/best.pt",
+   "sha256": "e748ee4caf60347b9de9fbef2f3eaab9af015155390331e3b30885ee59c7c20f"
+  },
+  "original": {
+   "result": "runs/baseline2.json",
+   "sha256": "7f77e27636c38ae44967536bed8035c470a82cb535e4ef2d171791a83e23a004"
+  }
+ },
+ "thresholds": {
+  "ours": {
+   "music": 0.5267909169197084,
+   "speech": 0.5360912084579468
+  },
+  "original": {
+   "music": 0.011904479004442692,
+   "speech": 0.01216600276529789
+  }
+ },
+ "rules": {
+  "music": "at least two of three annotators",
+  "frame_s": 0.01,
+  "min_iou": 0.5,
+  "ignored_below_s": 0.5,
+  "found_from_share": 0.8,
+  "false_segment_below_share": 0.1
+ },
+ "speech_groups": "estimated: where both models hear speech; OpenBMAT has no speech labels",
+ "results": {
+  "ours": {
+   "overall": {
+    "precision": 85.61052595939574,
+    "recall": 89.7302729289383,
+    "f1": 87.62200136682091,
+    "false_positive_rate": 15.19974965252095,
+    "iou": 77.97077936299081,
+    "seconds_with_music": 49596.06,
+    "seconds_without_music": 49211.6,
+    "tp": 4450268,
+    "fp": 748004,
+    "fn": 509338,
+    "tn": 4173156,
+    "f1_ci95": [
+     86.67962062970395,
+     88.52802582233133
+    ],
+    "false_positive_rate_ci95": [
+     14.127177444463918,
+     16.302724258032026
+    ]
+   },
+   "all_three_agree": {
+    "precision": 86.70022560936766,
+    "recall": 91.95303588088106,
+    "f1": 89.24940848923505,
+    "false_positive_rate": 14.253231773779163,
+    "iou": 80.58594294781714,
+    "seconds_with_music": 47066.57,
+    "seconds_without_music": 46578.91,
+    "tp": 4327914,
+    "fp": 663900,
+    "fn": 378743,
+    "tn": 3993991,
+    "f1_ci95": [
+     88.38207569484301,
+     90.07030165087156
+    ],
+    "false_positive_rate_ci95": [
+     13.206497716705204,
+     15.349166156227826
+    ]
+   },
+   "by_genre": {
+    "Children": {
+     "precision": 94.20854438816316,
+     "recall": 91.91465979991482,
+     "f1": 93.0474665472995,
+     "false_positive_rate": 13.324286404305726,
+     "iou": 86.99884289178576,
+     "seconds_with_music": 3075.69,
+     "seconds_without_music": 1304.31,
+     "tp": 282701,
+     "fp": 17379,
+     "fn": 24868,
+     "tn": 113052,
+     "f1_ci95": [
+      90.96523133323443,
+      94.79607429153415
+     ],
+     "false_positive_rate_ci95": [
+      9.384478528648788,
+      18.210319818835504
+     ]
+    },
+    "Documentary": {
+     "precision": 90.59777211489816,
+     "recall": 89.5378767887483,
+     "f1": 90.06470630694399,
+     "false_positive_rate": 14.868108180181782,
+     "iou": 81.92519734236438,
+     "seconds_with_music": 8640.12,
+     "seconds_without_music": 5399.88,
+     "tp": 773618,
+     "fp": 80286,
+     "fn": 90394,
+     "tn": 459702,
+     "f1_ci95": [
+      88.41004565339877,
+      91.58272037065906
+     ],
+     "false_positive_rate_ci95": [
+      12.021423423207732,
+      17.90008136263943
+     ]
+    },
+    "Entertainment": {
+     "precision": 88.29834013990538,
+     "recall": 92.24313178834872,
+     "f1": 90.22763954704507,
+     "false_positive_rate": 15.790891667178217,
+     "iou": 82.19522580614806,
+     "seconds_with_music": 7575.48,
+     "seconds_without_music": 5864.52,
+     "tp": 698786,
+     "fp": 92606,
+     "fn": 58762,
+     "tn": 493846,
+     "f1_ci95": [
+      88.4317891274314,
+      91.74282907079679
+     ],
+     "false_positive_rate_ci95": [
+      13.562338277624217,
+      18.19482039238866
+     ]
+    },
+    "Music": {
+     "precision": 96.72500996872967,
+     "recall": 97.28148090493296,
+     "f1": 97.002447371,
+     "false_positive_rate": 7.612728941358693,
+     "iou": 94.17937115496858,
+     "seconds_with_music": 7580.23,
+     "seconds_without_music": 3279.77,
+     "tp": 737416,
+     "fp": 24968,
+     "fn": 20607,
+     "tn": 303009,
+     "f1_ci95": [
+      95.99243520139332,
+      97.79533818038846
+     ],
+     "false_positive_rate_ci95": [
+      5.013121026796064,
+      10.772417186951914
+     ]
+    },
+    "News": {
+     "precision": 78.02465885814846,
+     "recall": 91.85076540358801,
+     "f1": 84.37506093209532,
+     "false_positive_rate": 12.981160451433416,
+     "iou": 72.9730641263674,
+     "seconds_with_music": 4711.24,
+     "seconds_without_music": 9388.76,
+     "tp": 432731,
+     "fp": 121877,
+     "fn": 38393,
+     "tn": 816999,
+     "f1_ci95": [
+      80.96185173225875,
+      87.25166688396556
+     ],
+     "false_positive_rate_ci95": [
+      10.939866531757536,
+      15.114456947722207
+     ]
+    },
+    "Series Films": {
+     "precision": 92.09419888926007,
+     "recall": 88.49464644197481,
+     "f1": 90.2585489719876,
+     "false_positive_rate": 10.509234283850802,
+     "iou": 82.24654232879458,
+     "seconds_with_music": 7975.07,
+     "seconds_without_music": 5764.93,
+     "tp": 705751,
+     "fp": 60585,
+     "fn": 91756,
+     "tn": 515908,
+     "f1_ci95": [
+      88.72079207244366,
+      91.5873375023579
+     ],
+     "false_positive_rate_ci95": [
+      8.412146097155222,
+      12.844854656133363
+     ]
+    },
+    "Sports": {
+     "precision": 77.45461861754448,
+     "recall": 77.41913859560918,
+     "f1": 77.43687454251854,
+     "false_positive_rate": 23.454852026280598,
+     "iou": 63.181217232733076,
+     "seconds_with_music": 7160.4,
+     "seconds_without_music": 6879.6,
+     "tp": 554352,
+     "fp": 161360,
+     "fn": 161688,
+     "tn": 526600,
+     "f1_ci95": [
+      73.288350297602,
+      81.15903248280986
+     ],
+     "false_positive_rate_ci95": [
+      19.485398588471256,
+      27.54454193870706
+     ]
+    },
+    "Talk": {
+     "precision": 58.36939469787774,
+     "recall": 92.05303996413964,
+     "f1": 71.43987843142014,
+     "false_positive_rate": 16.676596206650938,
+     "iou": 55.56923683625395,
+     "seconds_with_music": 2877.83,
+     "seconds_without_music": 11329.83,
+     "tp": 264913,
+     "fp": 188943,
+     "fn": 22870,
+     "tn": 944040,
+     "f1_ci95": [
+      64.48391385088341,
+      76.98786943977899
+     ],
+     "false_positive_rate_ci95": [
+      14.1065078946541,
+      19.455312153620014
+     ]
+    }
+   },
+   "by_country": {
+    "France": {
+     "precision": 87.9624627186331,
+     "recall": 92.75583822385397,
+     "f1": 90.29558068164772,
+     "false_positive_rate": 11.457481295258258,
+     "iou": 82.3080612820329,
+     "seconds_with_music": 12006.22,
+     "seconds_without_music": 13301.44,
+     "tp": 1113647,
+     "fp": 152401,
+     "fn": 86975,
+     "tn": 1177743,
+     "f1_ci95": [
+      88.77881430499801,
+      91.6366831852765
+     ],
+     "false_positive_rate_ci95": [
+      9.889072236334638,
+      13.14846762947818
+     ]
+    },
+    "Germany": {
+     "precision": 79.13040060893883,
+     "recall": 81.67179027368601,
+     "f1": 80.38101281248555,
+     "false_positive_rate": 15.726331868200381,
+     "iou": 67.19753669748137,
+     "seconds_with_music": 9368.4,
+     "seconds_without_music": 12831.6,
+     "tp": 765134,
+     "fp": 201794,
+     "fn": 171706,
+     "tn": 1081366,
+     "f1_ci95": [
+      77.30834949926958,
+      82.96377586763059
+     ],
+     "false_positive_rate_ci95": [
+      13.926721596851378,
+      17.57369475923935
+     ]
+    },
+    "Spain": {
+     "precision": 87.21735567098092,
+     "recall": 93.99096364812597,
+     "f1": 90.47756016014733,
+     "false_positive_rate": 24.958124475257073,
+     "iou": 82.61097935039305,
+     "seconds_with_music": 17436.24,
+     "seconds_without_music": 9623.76,
+     "tp": 1638849,
+     "fp": 240191,
+     "fn": 104775,
+     "tn": 722185,
+     "f1_ci95": [
+      89.06137793665421,
+      91.78498448574835
+     ],
+     "false_positive_rate_ci95": [
+      21.891146666802683,
+      28.063681617164775
+     ]
+    },
+    "United Kingdom": {
+     "precision": 85.85802978303457,
+     "recall": 86.47387160182473,
+     "f1": 86.16485031245728,
+     "false_positive_rate": 11.41733805036121,
+     "iou": 75.6926578029409,
+     "seconds_with_music": 10785.2,
+     "seconds_without_music": 13454.8,
+     "tp": 932638,
+     "fp": 153618,
+     "fn": 145882,
+     "tn": 1191862,
+     "f1_ci95": [
+      84.03248426796928,
+      88.1233776299039
+     ],
+     "false_positive_rate_ci95": [
+      9.451435039552509,
+      13.613028633036809
+     ]
+    }
+   },
+   "by_kind": {
+    "music": {
+     "recall": 98.13745069675542,
+     "seconds": 9408.61,
+     "speech_estimated_pct": 6.4207146432894975
+    },
+    "fg-music": {
+     "recall": 94.24875508983865,
+     "seconds": 4582.66,
+     "speech_estimated_pct": 17.750389511768276
+    },
+    "similar": {
+     "recall": 88.85559704855656,
+     "seconds": 8210.22,
+     "speech_estimated_pct": 71.63255065028709
+    },
+    "bg-music": {
+     "recall": 93.27716710056889,
+     "seconds": 20742.0,
+     "speech_estimated_pct": 96.37947160350978
+    },
+    "bgvl-music": {
+     "recall": 58.611871561608126,
+     "seconds": 3437.29,
+     "speech_estimated_pct": 91.11160245425903
+    }
+   },
+   "by_sound_estimated": {
+    "music only": {
+     "recall": 93.5414977819141,
+     "seconds": 10497.79
+    },
+    "speech + music": {
+     "recall": 90.18297824664029,
+     "seconds": 32220.77
+    },
+    "music, speech unclear": {
+     "recall": 81.79193020719738,
+     "seconds": 6877.5
+    },
+    "speech only": {
+     "false_positive_rate": 16.988522953508053,
+     "seconds": 42740.09
+    },
+    "other audio": {
+     "false_positive_rate": 4.079508135435299,
+     "seconds": 1738.69
+    },
+    "no music, speech unclear": {
+     "false_positive_rate": 3.1313255099496704,
+     "seconds": 4732.82
+    }
+   },
+   "segments": {
+    "labelled": 1796,
+    "predicted": 6380,
+    "matched": 1347,
+    "precision": 21.112852664576803,
+    "recall": 75.0,
+    "f1": 32.95009784735812,
+    "mean_iou_of_matches": 0.8511633259094284,
+    "start_error": {
+     "count": 735,
+     "median_s": 0.02,
+     "mean_absolute_s": 1.5493877551020407,
+     "median_absolute_s": 0.34,
+     "within_0.5_s_pct": 60.816326530612244,
+     "within_1_s_pct": 74.28571428571429
+    },
+    "end_error": {
+     "count": 706,
+     "median_s": -0.08,
+     "mean_absolute_s": 1.7893909348441925,
+     "median_absolute_s": 0.56,
+     "within_0.5_s_pct": 47.02549575070821,
+     "within_1_s_pct": 70.25495750708215
+    },
+    "predictions_that_join_several": 23
+   },
+   "outcomes": {
+    "all": {
+     "segments": 1796,
+     "found": 53.00668151447662,
+     "shortened": 5.6236080178173715,
+     "fragmented": 38.8641425389755,
+     "missed": 2.505567928730512,
+     "mean_share_found": 86.98447661469932
+    },
+    "mostly speech over it (estimated)": {
+     "segments": 1255,
+     "found": 49.08366533864542,
+     "shortened": 4.302788844621514,
+     "fragmented": 45.0199203187251,
+     "missed": 1.593625498007968,
+     "mean_share_found": 87.83822310756973
+    },
+    "some speech (estimated)": {
+     "segments": 273,
+     "found": 47.985347985347985,
+     "shortened": 6.593406593406593,
+     "fragmented": 38.827838827838825,
+     "missed": 6.593406593406593,
+     "mean_share_found": 81.31282051282051
+    },
+    "hardly any speech (estimated)": {
+     "segments": 268,
+     "found": 76.49253731343283,
+     "shortened": 10.82089552238806,
+     "fragmented": 10.074626865671641,
+     "missed": 2.611940298507463,
+     "mean_share_found": 88.76399253731343
+    }
+   },
+   "false_positives": {
+    "seconds": 7480.04,
+    "where_one_person_did_hear_music_pct": 11.243790140159678,
+    "in_false_segments_pct": 89.64577729530858,
+    "false_segments": 3102,
+    "false_segments_seconds": 6707.68,
+    "recordings_where_nobody_heard_music": 410,
+    "of_these_with_a_false_segment": 341,
+    "of_these_with_over_5_s": 213,
+    "sounds": [
+     {
+      "sound": "Music",
+      "in_false_alarms_pct": 26.150647843743958,
+      "elsewhere_pct": 7.456165010722805
+     },
+     {
+      "sound": "Outside, urban or manmade",
+      "in_false_alarms_pct": 45.53761361438793,
+      "elsewhere_pct": 30.734692894032978
+     },
+     {
+      "sound": "Male speech, man speaking",
+      "in_false_alarms_pct": 71.15644942951073,
+      "elsewhere_pct": 61.13043268728765
+     },
+     {
+      "sound": "Radio",
+      "in_false_alarms_pct": 10.563720750338426,
+      "elsewhere_pct": 5.701962233235075
+     },
+     {
+      "sound": "Chopping (food)",
+      "in_false_alarms_pct": 8.185070585960162,
+      "elsewhere_pct": 5.265017951663038
+     },
+     {
+      "sound": "Vehicle",
+      "in_false_alarms_pct": 14.716689228389093,
+      "elsewhere_pct": 12.040867141629384
+     },
+     {
+      "sound": "Narration, monologue",
+      "in_false_alarms_pct": 46.1322761554825,
+      "elsewhere_pct": 43.71209869800243
+     },
+     {
+      "sound": "Car",
+      "in_false_alarms_pct": 4.9700251402049895,
+      "elsewhere_pct": 2.6393362302310823
+     },
+     {
+      "sound": "Speech",
+      "in_false_alarms_pct": 99.43434538773931,
+      "elsewhere_pct": 97.4907832065606
+     },
+     {
+      "sound": "Inside, public space",
+      "in_false_alarms_pct": 4.123960549216786,
+      "elsewhere_pct": 2.384719801447378
+     },
+     {
+      "sound": "Hubbub, speech noise, speech babble",
+      "in_false_alarms_pct": 2.0498936375942756,
+      "elsewhere_pct": 0.3574268479771247
+     },
+     {
+      "sound": "Run",
+      "in_false_alarms_pct": 3.224714755366467,
+      "elsewhere_pct": 1.8144432574838756
+     }
+    ]
+   }
+  },
+  "original": {
+   "overall": {
+    "precision": 92.16820429832464,
+    "recall": 80.20252011954176,
+    "f1": 85.77004342916385,
+    "false_positive_rate": 6.868279023644832,
+    "iou": 75.08542067594696,
+    "seconds_with_music": 49596.06,
+    "seconds_without_music": 49211.6,
+    "tp": 3977729,
+    "fp": 337999,
+    "fn": 981877,
+    "tn": 4583161,
+    "f1_ci95": [
+     84.8502399210342,
+     86.63777408468306
+    ],
+    "false_positive_rate_ci95": [
+     6.265423703261293,
+     7.498381021448125
+    ]
+   },
+   "all_three_agree": {
+    "precision": 93.35209938017564,
+    "recall": 82.27705991747433,
+    "f1": 87.46538792123573,
+    "false_positive_rate": 5.920555032309687,
+    "iou": 77.72309896977981,
+    "seconds_with_music": 47066.57,
+    "seconds_without_music": 46578.91,
+    "tp": 3872499,
+    "fp": 275773,
+    "fn": 834158,
+    "tn": 4382118,
+    "f1_ci95": [
+     86.63764488142012,
+     88.262328089118
+    ],
+    "false_positive_rate_ci95": [
+     5.354391593500012,
+     6.5384284439514095
+    ]
+   },
+   "by_genre": {
+    "Children": {
+     "precision": 95.18552363141788,
+     "recall": 87.37649112881988,
+     "f1": 91.11399293106517,
+     "false_positive_rate": 10.421602226464568,
+     "iou": 83.6783305621462,
+     "seconds_with_music": 3075.69,
+     "seconds_without_music": 1304.31,
+     "tp": 268743,
+     "fp": 13593,
+     "fn": 38826,
+     "tn": 116838,
+     "f1_ci95": [
+      88.54905716310672,
+      93.23132730331307
+     ],
+     "false_positive_rate_ci95": [
+      7.17024242498327,
+      14.537348268749748
+     ]
+    },
+    "Documentary": {
+     "precision": 95.02001231527093,
+     "recall": 78.58397800030555,
+     "f1": 86.02395076056081,
+     "false_positive_rate": 6.5899612583983345,
+     "iou": 75.47546290172154,
+     "seconds_with_music": 8640.12,
+     "seconds_without_music": 5399.88,
+     "tp": 678975,
+     "fp": 35585,
+     "fn": 185037,
+     "tn": 504403,
+     "f1_ci95": [
+      84.08269154134447,
+      87.97222838533212
+     ],
+     "false_positive_rate_ci95": [
+      5.357608735544953,
+      8.061524114843563
+     ]
+    },
+    "Entertainment": {
+     "precision": 92.45695644484867,
+     "recall": 77.2942440611024,
+     "f1": 84.19840961707145,
+     "false_positive_rate": 8.145764700265325,
+     "iou": 72.70919970843852,
+     "seconds_with_music": 7575.48,
+     "seconds_without_music": 5864.52,
+     "tp": 585541,
+     "fp": 47771,
+     "fn": 172007,
+     "tn": 538681,
+     "f1_ci95": [
+      82.05733647296577,
+      86.23591578026289
+     ],
+     "false_positive_rate_ci95": [
+      6.699506221092584,
+      9.760471664947689
+     ]
+    },
+    "Music": {
+     "precision": 97.02064516836198,
+     "recall": 93.41550322351696,
+     "f1": 95.183949770109,
+     "false_positive_rate": 6.630038081938673,
+     "iou": 90.81047183264766,
+     "seconds_with_music": 7580.23,
+     "seconds_without_music": 3279.77,
+     "tp": 708111,
+     "fp": 21745,
+     "fn": 49912,
+     "tn": 306232,
+     "f1_ci95": [
+      93.92085170399213,
+      96.25620165915753
+     ],
+     "false_positive_rate_ci95": [
+      4.569426699467336,
+      9.168978921387293
+     ]
+    },
+    "News": {
+     "precision": 88.50832116515032,
+     "recall": 80.28353469574888,
+     "f1": 84.19554174439156,
+     "false_positive_rate": 5.230616183606781,
+     "iou": 72.70492260198796,
+     "seconds_with_music": 4711.24,
+     "seconds_without_music": 9388.76,
+     "tp": 378235,
+     "fp": 49109,
+     "fn": 92889,
+     "tn": 889767,
+     "f1_ci95": [
+      81.21967631720756,
+      86.66038729945701
+     ],
+     "false_positive_rate_ci95": [
+      4.423060647070211,
+      6.126796494203134
+     ]
+    },
+    "Series Films": {
+     "precision": 93.48567221655907,
+     "recall": 82.79651463874298,
+     "f1": 87.81701618603735,
+     "false_positive_rate": 7.981363173533763,
+     "iou": 78.28015729343382,
+     "seconds_with_music": 7975.07,
+     "seconds_without_music": 5764.93,
+     "tp": 660308,
+     "fp": 46012,
+     "fn": 137199,
+     "tn": 530481,
+     "f1_ci95": [
+      86.08644008507783,
+      89.37784995733429
+     ],
+     "false_positive_rate_ci95": [
+      6.137044063326446,
+      10.263714315556305
+     ]
+    },
+    "Sports": {
+     "precision": 83.89040368271955,
+     "recall": 66.17130327914641,
+     "f1": 73.98472877174355,
+     "false_positive_rate": 13.22562358276644,
+     "iou": 58.7109229307074,
+     "seconds_with_music": 7160.4,
+     "seconds_without_music": 6879.6,
+     "tp": 473813,
+     "fp": 90987,
+     "fn": 242227,
+     "tn": 596973,
+     "f1_ci95": [
+      70.21663913247546,
+      77.41572701629171
+     ],
+     "false_positive_rate_ci95": [
+      10.740661918774187,
+      15.762336759653014
+     ]
+    },
+    "Talk": {
+     "precision": 87.09292379471229,
+     "recall": 77.83746781429063,
+     "f1": 82.20549998807303,
+     "false_positive_rate": 2.9300527898476854,
+     "iou": 69.78721415664528,
+     "seconds_with_music": 2877.83,
+     "seconds_without_music": 11329.83,
+     "tp": 224003,
+     "fp": 33197,
+     "fn": 63780,
+     "tn": 1099786,
+     "f1_ci95": [
+      78.14938340896485,
+      85.59566887407628
+     ],
+     "false_positive_rate_ci95": [
+      2.273134669598758,
+      3.713789220023198
+     ]
+    }
+   },
+   "by_country": {
+    "France": {
+     "precision": 92.5107282711106,
+     "recall": 83.74417593547345,
+     "f1": 87.90943706365547,
+     "false_positive_rate": 6.119412635022975,
+     "iou": 78.4271527957074,
+     "seconds_with_music": 12006.22,
+     "seconds_without_music": 13301.44,
+     "tp": 1005451,
+     "fp": 81397,
+     "fn": 195171,
+     "tn": 1248747,
+     "f1_ci95": [
+      86.39562402932738,
+      89.29895596652302
+     ],
+     "false_positive_rate_ci95": [
+      5.072304461731041,
+      7.270227212968731
+     ]
+    },
+    "Germany": {
+     "precision": 87.97415201453981,
+     "recall": 73.57510353955851,
+     "f1": 80.1329269029915,
+     "false_positive_rate": 7.3430437357773,
+     "iou": 66.85149210087066,
+     "seconds_with_music": 9368.4,
+     "seconds_without_music": 12831.6,
+     "tp": 689281,
+     "fp": 94223,
+     "fn": 247559,
+     "tn": 1188937,
+     "f1_ci95": [
+      77.41240530184075,
+      82.58471693417022
+     ],
+     "false_positive_rate_ci95": [
+      6.253891428175953,
+      8.483693500427767
+     ]
+    },
+    "Spain": {
+     "precision": 95.65672268003529,
+     "recall": 81.59259106321088,
+     "f1": 88.06668631038897,
+     "false_positive_rate": 6.712137459787027,
+     "iou": 78.677815752508,
+     "seconds_with_music": 17436.24,
+     "seconds_without_music": 9623.76,
+     "tp": 1422668,
+     "fp": 64596,
+     "fn": 320956,
+     "tn": 897780,
+     "f1_ci95": [
+      86.65931839614686,
+      89.38427233346488
+     ],
+     "false_positive_rate_ci95": [
+      5.683037510336015,
+      7.8384356327627644
+     ]
+    },
+    "United Kingdom": {
+     "precision": 89.79419942553689,
+     "recall": 79.7694062233431,
+     "f1": 84.48546423703448,
+     "false_positive_rate": 7.2675179118232895,
+     "iou": 73.13838356273851,
+     "seconds_with_music": 10785.2,
+     "seconds_without_music": 13454.8,
+     "tp": 860329,
+     "fp": 97783,
+     "fn": 218191,
+     "tn": 1247697,
+     "f1_ci95": [
+      82.573322652009,
+      86.21917841253035
+     ],
+     "false_positive_rate_ci95": [
+      5.948790568711964,
+      8.851874894114882
+     ]
+    }
+   },
+   "by_kind": {
+    "music": {
+     "recall": 99.14673899757776,
+     "seconds": 9408.61,
+     "speech_estimated_pct": 6.4207146432894975
+    },
+    "fg-music": {
+     "recall": 97.68475077793246,
+     "seconds": 4582.66,
+     "speech_estimated_pct": 17.750389511768276
+    },
+    "similar": {
+     "recall": 88.95620336604865,
+     "seconds": 8210.22,
+     "speech_estimated_pct": 71.63255065028709
+    },
+    "bg-music": {
+     "recall": 74.44513547391766,
+     "seconds": 20742.0,
+     "speech_estimated_pct": 96.37947160350978
+    },
+    "bgvl-music": {
+     "recall": 29.553514541979293,
+     "seconds": 3437.29,
+     "speech_estimated_pct": 91.11160245425903
+    }
+   },
+   "by_sound_estimated": {
+    "music only": {
+     "recall": 96.81285299096287,
+     "seconds": 10497.79
+    },
+    "speech + music": {
+     "recall": 72.75055810273932,
+     "seconds": 32220.77
+    },
+    "music, speech unclear": {
+     "recall": 89.76066884769175,
+     "seconds": 6877.5
+    },
+    "speech only": {
+     "false_positive_rate": 5.792430479205823,
+     "seconds": 42740.09
+    },
+    "other audio": {
+     "false_positive_rate": 15.19247249365902,
+     "seconds": 1738.69
+    },
+    "no music, speech unclear": {
+     "false_positive_rate": 13.525762653132805,
+     "seconds": 4732.82
+    }
+   },
+   "segments": {
+    "labelled": 1796,
+    "predicted": 7062,
+    "matched": 1022,
+    "precision": 14.471821013877088,
+    "recall": 56.90423162583519,
+    "f1": 23.07518627229623,
+    "mean_iou_of_matches": 0.8227104696673189,
+    "start_error": {
+     "count": 594,
+     "median_s": -0.34,
+     "mean_absolute_s": 2.017020202020202,
+     "median_absolute_s": 0.61,
+     "within_0.5_s_pct": 37.878787878787875,
+     "within_1_s_pct": 70.87542087542089
+    },
+    "end_error": {
+     "count": 562,
+     "median_s": 0.1,
+     "mean_absolute_s": 1.7925622775800711,
+     "median_absolute_s": 0.535,
+     "within_0.5_s_pct": 48.220640569395016,
+     "within_1_s_pct": 70.2846975088968
+    },
+    "predictions_that_join_several": 45
+   },
+   "outcomes": {
+    "all": {
+     "segments": 1796,
+     "found": 38.75278396436526,
+     "shortened": 5.3452115812917596,
+     "fragmented": 54.39866369710467,
+     "missed": 1.5033407572383073,
+     "mean_share_found": 80.03290089086859
+    },
+    "mostly speech over it (estimated)": {
+     "segments": 1255,
+     "found": 25.89641434262948,
+     "shortened": 5.896414342629482,
+     "fragmented": 66.45418326693228,
+     "missed": 1.752988047808765,
+     "mean_share_found": 75.42997609561753
+    },
+    "some speech (estimated)": {
+     "segments": 273,
+     "found": 49.08424908424909,
+     "shortened": 5.128205128205129,
+     "fragmented": 44.32234432234432,
+     "missed": 1.465201465201465,
+     "mean_share_found": 85.24813186813186
+    },
+    "hardly any speech (estimated)": {
+     "segments": 268,
+     "found": 88.43283582089552,
+     "shortened": 2.985074626865672,
+     "fragmented": 8.208955223880597,
+     "missed": 0.373134328358209,
+     "mean_share_found": 96.2751119402985
+    }
+   },
+   "false_positives": {
+    "seconds": 3379.99,
+    "where_one_person_did_hear_music_pct": 18.410113639389465,
+    "in_false_segments_pct": 77.88780440178817,
+    "false_segments": 1793,
+    "false_segments_seconds": 2633.12,
+    "recordings_where_nobody_heard_music": 410,
+    "of_these_with_a_false_segment": 260,
+    "of_these_with_over_5_s": 74
+   }
+  },
+  "change": {
+   "f1": {
+    "value": 1.8519579376570618,
+    "ci95": [
+     1.1051459421034497,
+     2.59875171509071
+    ]
+   },
+   "false_positive_rate": {
+    "value": 8.331470628876119,
+    "ci95": [
+     7.414516400184231,
+     9.272069368144951
+    ]
+   }
+  }
+ },
+ "song_identification": {
+  "status": "not evaluated",
+  "accuracy": null,
+  "why": [
+   "OpenBMAT has no song names or reference tracks.",
+   "The music expert has no song matcher yet: no fingerprinting code and no library of reference songs exist in the repository (block 3 in README.md is planned, not built)."
+  ]
+ },
+ "environment": {
+  "device": "cuda",
+  "gpu": "NVIDIA GeForce RTX 4050 Laptop GPU",
+  "torch": "2.6.0+cu124",
+  "git": {
+   "commit": "7fd11f3e79cd7f472ce67cf528d449eb56631938",
+   "uncommitted_changes": true
+  }
+ },
+ "seed": 0
+}

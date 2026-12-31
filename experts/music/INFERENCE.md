@@ -7,10 +7,25 @@ not the training code or the datasets.
 It does **not** know which song it is, who owns it, or whether it may be used. That is the job of
 blocks 3 and 4 in [README.md](README.md), which are not built yet.
 
-## Read this first: singing is often marked as speech
+## Read this first: what you can trust
 
-Use the checkpoint `runs/ft2/best.pt` (second version, 2026-12-28). **Trust the music answer. Trust the
-speech answer too, except in songs with singing:** there it is wrong about half of the time.
+Use the checkpoint `runs/ft2/best.pt` (second version, 2026-12-28).
+
+**Music: it finds most of it, but on real TV it also hears music where people only talk.** Measured on
+1,647 recordings of TV audio (OpenBMAT, 27.4 hours, 2026-12-31):
+
+| | this model | original PANNs |
+|---|---|---|
+| Music found | **89.7%** of the time | 80.2% |
+| Quiet music in the background, found | **93.3%** | 74.4% |
+| No music, but marked as music | **15.2%** of the time | 6.9% |
+| Music F1 | 87.6 | 85.8 |
+| Music F1 in talk shows | **71.4** | 82.2 |
+
+So treat a piece of music that it reports as "please check", not as proof. In 341 of the 410 recordings
+without any music it reported some. All numbers: [the report](results/openbmat/evaluation_report.md).
+
+**Speech: trust it, except in songs with singing.** There it is wrong about half of the time:
 
 | Validation songs playing alone, 10 s each: marked as speech | this model | first model (`runs/ft1`) | original PANNs |
 |---|---|---|---|
@@ -143,8 +158,8 @@ If the GPU has too little free memory, the batch is halved and tried again.
 
 ## Other limits
 
-- **Real broadcasts are not tested yet.** All numbers are from our own mixes. OpenBMAT will be the test
-  on real TV audio.
+- **On real TV it is worse than on our own mixes**, above all in false alarms on speech (top of this
+  page). The numbers about speech are from our own mixes only, because OpenBMAT has no speech labels.
 - **Singing is often marked as speech** (see the top of this page), and so are pauses in the talking while
   music plays: 63% of that time in our validation mixes, but measured on only 35 s.
 - **It works on files.** Pieces of a stream can be sent one by one, but every piece starts again at 0 s.

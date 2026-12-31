@@ -164,7 +164,7 @@ within 40 dB of its loudest window), so pauses do not distort ratios.
 - Extra rows, not in your table: speech F1, and music F1 with the fine-tuned threshold
   raised until its validation false alarms match the original's. This shows whether a gain
   is real or only a looser threshold.
-- OpenBMAT: "not available" until access is approved. Testing only. Rules below.
+- OpenBMAT: "not available" in this table; it has its own result (section 9). Testing only. Rules below.
 
 Frozen sets (7 conditions): 200 clips per condition for test, 100 for val, stored as files with
 hashes. The evaluator refuses changed files.
@@ -183,8 +183,9 @@ hashes. The evaluator refuses changed files.
 - Frames without a clear label from all three are left out and counted. Above 1% it stops.
 - **Check on our reading of the labels:** they must give the paper's own numbers to within 0.5
   points (94.78% full agreement; 48.94, 50.02 and 50.34% without music) before a model runs.
-- The file layout comes from the paper and from two public projects that read the real files. It
-  is not yet confirmed on the files themselves.
+- The file layout came from the paper and from two public projects that read the real files. On
+  2026-12-31 we checked it on the files themselves: 1,647 readable recordings (27.4 hours), no moment
+  without three labels, 94.78% full agreement, and 48.94, 50.02 and 50.34% without music, as in the paper.
 
 ## 6. Training
 
@@ -245,4 +246,22 @@ Test clips (`data/frozen2/test`), scored once for each model:
 - **Still open:** singing is often marked as speech. In training, the speech answer is not scored where a
   song with singing plays and nobody talks, so the model was never told what singing is. Pauses in the
   talking while music plays are often marked as speech too (63.1% of only 35 s in the validation mixes;
-  `ft1` 74.5%, original 70.2%). OpenBMAT is not tested yet.
+  `ft1` 74.5%, original 70.2%). OpenBMAT: section 9.
+
+## 9. Result on OpenBMAT, real TV audio (2026-12-31)
+
+`openbmat.py`, with the rules of section 5, on all 1,647 recordings. Saved in `runs/ft2_openbmat.json`:
+
+| | original PANNs | `ft2`, best music F1 | `ft2`, raised threshold (the one in `best.pt`) |
+|---|---:|---:|---:|
+| Music F1, at least two of three annotators | 85.6 | 85.7 | **87.3** |
+| Change (95% interval) | | +0.1 (-0.8 to +1.0) | **+1.7 (+1.0 to +2.4)** |
+| False alarms, % of the time without music | 7.3% | 23.0% | **15.9%** |
+
+**The gain on our own mixes carries over only in small part, and the promise about false alarms does not
+hold.** On our test clips, F1 rose by 5 points and false alarms on speech were 0.2%. On real TV, false
+alarms are twice those of the original. Our validation clips did not show this, so they do not stand for real TV.
+
+`scripts/evaluate_openbmat.py` tests the whole inference pipeline on the same recordings and gives the
+details: [the report](results/openbmat/evaluation_report.md). Its F1 is 87.6 and its false alarms 15.2%. The two
+differ because the pipeline ignores changes under 0.5 s and does not use the GPU's faster rounding.

@@ -11,7 +11,7 @@ with its full message.
 ```powershell
 git pull
 .\.venv\Scripts\python -m pip install -e ".[dev,reference]"
-.\.venv\Scripts\python -m pytest -q      # expected: 398 passed, 17 skipped (no trained model yet). Without ffmpeg: 393 and 22
+.\.venv\Scripts\python -m pytest -q      # expected: 413 passed, 17 skipped (no trained model yet). Without ffmpeg: 408 and 22
 ```
 
 ## 1. Data (once)
@@ -87,8 +87,16 @@ Ask for access on [Zenodo](https://zenodo.org/records/3381249). Unpack it so tha
 
 It scores both models and prints the full table with the OpenBMAT line filled in: about 10 minutes
 on an RTX 4050. It first checks the labels against the numbers in the dataset paper. If it stops
-with an error, report the message and do not work around it: nobody had seen the real files when
-this was written. Never use OpenBMAT for training or for choosing anything, and never share its files.
+with an error, report the message and do not work around it. Never use OpenBMAT for training or for choosing
+anything, and never share its files.
+
+For a detailed report on the whole inference pipeline (about 17 minutes; it reads the zip, no unpacking):
+
+```powershell
+.\.venv\Scripts\python scripts\evaluate_openbmat.py --data data/OpenBMAT.zip --checkpoint runs/ft2/best.pt --compare runs/baseline2.json
+```
+
+The results go to `results/openbmat`. Do not share `per_file_results.json`: it holds the labels.
 
 ## Send back
 
