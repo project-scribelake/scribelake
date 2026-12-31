@@ -159,7 +159,10 @@ If the GPU has too little free memory, the batch is halved and tried again.
 ## Other limits
 
 - **On real TV it is worse than on our own mixes**, above all in false alarms on speech (top of this
-  page). The numbers about speech are from our own mixes only, because OpenBMAT has no speech labels.
+  page). The numbers about speech there are from our own mixes, because OpenBMAT has no speech labels.
+- **In meetings, speeches in parliament and at dinner parties**, recorded in real rooms without music, it marks
+  12.0% of the time as music (original PANNs 1.7%). It finds the speech there about as well as the original: F1 97.6
+  against 98.1. More: [TRAINING_DESIGN.md](TRAINING_DESIGN.md), section 10.
 - **Singing is often marked as speech** (see the top of this page), and so are pauses in the talking while
   music plays: 63% of that time in our validation mixes, but measured on only 35 s.
 - **It works on files.** Pieces of a stream can be sent one by one, but every piece starts again at 0 s.

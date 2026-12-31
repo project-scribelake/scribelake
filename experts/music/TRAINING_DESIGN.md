@@ -300,7 +300,40 @@ Rules, fixed before any model was scored on these clips:
   part of NOTSOFAR-1: the people and rooms of its validation part are in its training part too. The training part
   shares nobody and no room with this set, so we may train on it. All rooms of AMI and DiPCo are in this set.
 
-**Result:** not scored yet.
+**Result.** Each model was scored once, with the music threshold that the old validation clips chose: original 0.0119,
+`ft1` 0.5663, `ft2` 0.5268 (for our two models the raised one). Saved in `runs/ft1_tv1.json` and `runs/ft2_tv1.json`:
+
+| | original PANNs | first model (`ft1`) | second model (`ft2`) |
+|---|---:|---:|---:|
+| False alarms in all talk without music | 1.7% | 4.1% | 12.0% |
+| - office meetings (NOTSOFAR-1) | 0.7% | 4.1% | 11.6% |
+| - meetings, headsets (AMI) | 0.7% | 3.2% | 9.9% |
+| - meetings, room microphone (AMI) | 5.5% | 2.5% | 11.7% |
+| - parliament (VoxPopuli) | 0.6% | 0.8% | 5.3% |
+| - dinner parties, close microphones (DiPCo) | 0.6% | 1.7% | 6.8% |
+| - dinner parties, far microphone (DiPCo) | 4.3% | 15.5% | 34.0% |
+| The same talk, music louder, F1 | 93.8 | 94.8 | 91.3 |
+| The same talk, music equal, F1 | 93.3 | 93.4 | 89.5 |
+| The same talk, music much quieter, F1 | 79.6 | 89.1 | 87.6 |
+| Mean of these three | 88.9 | 92.4 | 89.5 |
+| Real music in the room, time marked as music | 34.0% | 47.6% | 56.1% |
+| Speech F1 in the talk without music | 98.1 | 98.2 | 97.6 |
+
+- **This set shows the problem that our old clips missed.** The second model marks 12.0% of the talk as music
+  (95% interval 8.9 to 16.2), the original 1.7% (1.0 to 2.4). On real TV it was 15.9% against 7.3%.
+- **The second model does worse here than the first.** Where music is louder than speech or equal to it, it
+  is also worse than the original. With thresholds chosen the same way on this set (next point), the two are
+  alike: 1.7% false alarms and a mean F1 of 92.7 and 92.5.
+- **Much of this is the threshold.** The old clips chose 0.5268. Asked for no more false alarms than the
+  original, this set would choose 0.8706: 1.7% false alarms and a mean F1 of 92.5 (original 88.9). That is a
+  little too kind, because the same clips chose the threshold. Chosen on three collections and measured on the
+  fourth, the average is 2.1% false alarms (original 1.7%) and F1 92.1 (original 88.9). DiPCo is the
+  weak one: 5.5% false alarms against 2.4%.
+- **What 0.8706 would cost:** on the old validation clips, the mean F1 of section 5 falls from 94.9 to 93.0 (original
+  89.6). Most of it is lost where music is much quieter than speech (91.6 to 85.8).
+- **Real music in the room:** with 0.8706, the second model marks 36.8% of the time, the original 34.0%. The
+  difference (-0.7 to +8.1 points) can be chance, so this part shows no clear gain.
+- Nothing was changed: `best.pt` and the pipeline still use 0.5268.
 
 **Limits**
 
