@@ -11,7 +11,7 @@ with its full message.
 ```powershell
 git pull
 .\.venv\Scripts\python -m pip install -e ".[dev,reference]"
-.\.venv\Scripts\python -m pytest -q      # expected: 413 passed, 17 skipped (no trained model yet). Without ffmpeg: 408 and 22
+.\.venv\Scripts\python -m pytest -q      # expected: 434 passed, 17 skipped (no trained model yet). Without ffmpeg: 429 and 22
 ```
 
 ## 1. Data (once)
@@ -106,8 +106,9 @@ The results go to `results/openbmat`. Do not share `per_file_results.json`: it h
 .\.venv\Scripts\python -m scribelake_music.train.evaluate_tvlike --set data/frozen_tv1/val --before runs/baseline2.json --after runs/ft2_test.json --out runs/ft2_tv1.json
 ```
 
-The second command should end with a set hash starting with `bb175ce1b5ae`. What is in the set, and why:
-[TRAINING_DESIGN.md](TRAINING_DESIGN.md), section 10. Its people and rooms never go into training.
+After the download, building takes about 4 minutes and scoring about 2 minutes on an RTX 4050. The second command
+should end with a set hash starting with `bb175ce1b5ae`; if it differs, report it. What is in the set, why, and our
+results: [TRAINING_DESIGN.md](TRAINING_DESIGN.md), section 10. Its people and rooms never go into training.
 
 ## Send back
 
