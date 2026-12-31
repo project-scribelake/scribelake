@@ -18,3 +18,6 @@ data/*
 *.wav
 *.mp4
 *.npz
+
+# holds the OpenBMAT labels, and access to that dataset is restricted: never publish it
+results/openbmat/per_file_results.json
