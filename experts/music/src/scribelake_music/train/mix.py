@@ -48,7 +48,7 @@ import math
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Dict, Iterable, List, Optional, Tuple, Union
 
 import numpy as np
 import soundfile as sf
@@ -582,16 +582,12 @@ def _runs(column: np.ndarray) -> List[List[int]]:
     return edges.reshape(-1, 2).tolist()
 
 
-def freeze_set(splits: dict, split: str, n_per_condition: int, seed: int, out: Union[str, Path]) -> Path:
-    """Write a val or test set once: float WAVs and set.json with their hashes.
+def write_set(out: Union[str, Path], clips: Iterable[Tuple[str, Clip]], about: dict) -> Path:
+    """Write (file name, clip) pairs as float WAVs, and set.json with `about` and all hashes.
 
     Work happens in "<out>.partial", which is renamed at the very end. So `out`
     either does not exist or is complete.
     """
-    if split not in ("val", "test"):
-        raise ValueError("only val and test are frozen")
-    if n_per_condition < 1:
-        raise ValueError("n_per_condition must be at least 1")
     out = Path(out)
     if out.exists():
         raise FileExistsError(f"{out} already exists. A frozen set is never overwritten; choose another folder")
@@ -599,24 +595,36 @@ def freeze_set(splits: dict, split: str, n_per_condition: int, seed: int, out: U
     if work.exists():
         shutil.rmtree(work)  # left over from an interrupted freeze
     work.mkdir(parents=True)
-    clips = []
-    for condition in EVAL_CONDITIONS:
-        for index in range(n_per_condition):
-            clip = make_clip(splits, split, condition, seed, index)
-            name = f"{condition}_{index:04d}.wav"
-            # Not soundfile: it writes the current time into float WAVs, so the
-            # same clip would get a new hash each time.
-            wavfile.write(work / name, SAMPLE_RATE, clip.audio)
-            clips.append({"file": name, "sha256": _sha256(work / name), "condition": condition,
-                          "music_group": clip.meta["music_group"], "music_frames": _runs(clip.frames[:, MUSIC]),
-                          "speech_frames": _runs(clip.frames[:, SPEECH]), "meta": clip.meta})
-        print(f"{split} {condition}: {n_per_condition} clips", flush=True)
-    manifest = {"format": 1, "split": split, "seed": int(seed), "n_per_condition": int(n_per_condition),
-                "conditions": list(EVAL_CONDITIONS), "splits_hash": splits_hash(splits), "clips": clips}
+    rows = []
+    for name, clip in clips:
+        # Not soundfile: it writes the current time into float WAVs, so the
+        # same clip would get a new hash each time.
+        wavfile.write(work / name, SAMPLE_RATE, clip.audio)
+        rows.append({"file": name, "sha256": _sha256(work / name), "condition": clip.meta["condition"],
+                     "music_group": clip.meta["music_group"], "music_frames": _runs(clip.frames[:, MUSIC]),
+                     "speech_frames": _runs(clip.frames[:, SPEECH]), "meta": clip.meta})
+    manifest = {"format": 1, **about, "clips": rows}
     manifest["set_hash"] = _manifest_hash(manifest)
     (work / "set.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
     work.rename(out)
     return out
+
+
+def freeze_set(splits: dict, split: str, n_per_condition: int, seed: int, out: Union[str, Path]) -> Path:
+    """Make the clips of a val or test set and write them once (see write_set)."""
+    if split not in ("val", "test"):
+        raise ValueError("only val and test are frozen")
+    if n_per_condition < 1:
+        raise ValueError("n_per_condition must be at least 1")
+
+    def clips():
+        for condition in EVAL_CONDITIONS:
+            for index in range(n_per_condition):
+                yield f"{condition}_{index:04d}.wav", make_clip(splits, split, condition, seed, index)
+            print(f"{split} {condition}: {n_per_condition} clips", flush=True)
+
+    return write_set(out, clips(), {"split": split, "seed": int(seed), "n_per_condition": int(n_per_condition),
+                                    "conditions": list(EVAL_CONDITIONS), "splits_hash": splits_hash(splits)})
 
 
 def frozen_info(out: Union[str, Path]) -> dict:
