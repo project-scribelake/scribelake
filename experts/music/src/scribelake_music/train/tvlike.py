@@ -74,8 +74,9 @@ MIN_CLEAR_DB = 10.0
 ABOVE_200_HZ = butter(4, 200, "high", fs=SAMPLE_RATE, output="sos")
 MUSIC_MARGIN = 3000  # 30 s: how far we stay away from the moment the music was switched on
 
-# The official validation part of AMI. Its people are in no meeting of the training
-# part, except two who are in IB4005. AMI has only three rooms, so those are shared.
+# The official validation part of AMI. Its people are in no meeting of the training part.
+# (Two of them are in IB4005, which AMI leaves out of all parts.) AMI has only three rooms,
+# so the training part shares those.
 AMI_MEETINGS = tuple(g + part for g in ("ES2011", "IS1008", "TS3004") for part in "abcd") + (
     "IB4001", "IB4002", "IB4003", "IB4004", "IB4010", "IB4011")
 AMI_ROOMS = {"E": "Edinburgh", "I": "Idiap", "T": "TNO"}

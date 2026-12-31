@@ -98,7 +98,18 @@ For a detailed report on the whole inference pipeline (about 17 minutes; it read
 
 The results go to `results/openbmat`. Do not share `per_file_results.json`: it holds the labels.
 
+## 8. Talk that sounds more like TV (validation, may be repeated)
+
+```powershell
+.\.venv\Scripts\python scripts\download_tv_sources.py                                 # 4.5 GB
+.\.venv\Scripts\python -m scribelake_music.train.tvlike --out data/frozen_tv1/val     # 2.1 GB
+.\.venv\Scripts\python -m scribelake_music.train.evaluate_tvlike --set data/frozen_tv1/val --before runs/baseline2.json --after runs/ft2_test.json --out runs/ft2_tv1.json
+```
+
+The second command should end with a set hash starting with `bb175ce1b5ae`. What is in the set, and why:
+[TRAINING_DESIGN.md](TRAINING_DESIGN.md), section 10. Its people and rooms never go into training.
+
 ## Send back
 
-`runs/baseline2.json`, `runs/mem16/metrics.json`, `runs/ft2/metrics.json`, `runs/ft2_test.json`, `runs/ft2_openbmat.json`, the
-printed table and any errors. Share `runs/ft2/best.pt` by Google Drive. Never commit `data/` or `runs/`.
+`runs/baseline2.json`, `runs/mem16/metrics.json`, `runs/ft2/metrics.json`, `runs/ft2_test.json`, `runs/ft2_openbmat.json`, `runs/ft2_tv1.json`,
+the printed tables and any errors. Share `runs/ft2/best.pt` by Google Drive. Never commit `data/` or `runs/`.

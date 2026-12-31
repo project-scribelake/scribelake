@@ -265,3 +265,47 @@ alarms are twice those of the original. Our validation clips did not show this, 
 `scripts/evaluate_openbmat.py` tests the whole inference pipeline on the same recordings and gives the
 details: [the report](results/openbmat/evaluation_report.md). Its F1 is 87.6 and its false alarms 15.2%. The two
 differ because the pipeline ignores changes under 0.5 s and does not use the GPU's faster rounding.
+
+## 10. A validation set that sounds more like TV (2026-12-31)
+
+**Why.** Our validation clips did not warn us about false alarms on real TV (section 9): the speech in them
+is audiobooks. OpenBMAT stays a test, so we may not choose anything with it. This set has people talking
+in real rooms, and we may choose with it. It is `data/frozen_tv1/val`: 1,700 clips of 10 s, made by
+`train/tvlike.py` and scored by `train/evaluate_tvlike.py`. Commands: [TRAIN_ON_GPU.md](TRAIN_ON_GPU.md), step 8.
+
+| Talk from | Licence | Pieces | People | Rooms |
+|---|---|---:|---:|---:|
+| NOTSOFAR-1, test part: office meetings, conference device in the room | CC BY 4.0 | 100 | 12 | 9 |
+| AMI, validation part: meetings, half headsets, half room microphone | CC BY 4.0 | 100 | 21 | 3 |
+| VoxPopuli: speeches in the European Parliament, 16 languages | CC0 | 100 | 100 | not known |
+| DiPCo: dinner parties, half close microphones, half one far microphone | CDLA-Permissive 1.0 | 100 | 32 | 1 |
+
+- **Talk without music:** these 400 pieces. Time marked as music here is a false alarm.
+- **The same talk with a song:** each piece three more times, with one of our 63 validation songs, at the
+  three levels under speech of section 4. Only the song is different, so nothing else gives the music away.
+- **Real music in the room:** 100 other pieces of DiPCo, from after the music was switched on. Nobody noted
+  where it can be heard, so this part is reported on its own and nothing is chosen with it.
+
+Rules, fixed before any model was scored on these clips:
+
+- Somebody talks for at least 80% of a piece, at least 10 dB louder than the background of that recording.
+  Recordings take turns, and pieces do not overlap.
+- No piece is picked by what a model says about it. But both models had run on samples of all four collections
+  before: 52 of the 100 DiPCo pieces and 6 of the 100 AMI pieces are from recordings in those samples.
+- The song is never quieter than the background of the recording. Otherwise we would label music that
+  nobody can hear.
+- Talk labels come from the word times of AMI and NOTSOFAR-1, the sentence times of DiPCo, and the energy check
+  of section 4 for VoxPopuli.
+- **The people and rooms of this set stay out of training.** `set.json` lists them. That is why we use the test
+  part of NOTSOFAR-1: the people and rooms of its validation part are in its training part too. The training part
+  shares nobody and no room with this set, so we may train on it. All rooms of AMI and DiPCo are in this set.
+
+**Result:** not scored yet.
+
+**Limits**
+
+- "No music" is what the makers of the recordings say. Nobody has listened to all pieces.
+- TV also has crowds, streets, jingles and films. This set has none, so few false alarms here do not
+  promise few on TV.
+- Nothing above 8 kHz, as in our other clips. Three of the four collections are in English.
+- Few people and rooms outside VoxPopuli, so the numbers for one collection are rough.
