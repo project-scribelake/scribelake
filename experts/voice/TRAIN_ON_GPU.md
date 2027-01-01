@@ -169,7 +169,7 @@ python -m scribelake_voice.transcribe settings --checkpoint runs/base/model.pt -
 python -m scribelake_voice.transcribe read my_video.mp4 --checkpoint runs/base/model.pt --helper runs/G/model.pt --out my_video.json
 ```
 
-As the writer, the averaged model G25 was better than `base.en` on audiobook speech with music or noise. This makes it:
+As the writer, the averaged model G25 was better than `base.en` on audiobook speech with music or noise, but not on real videos. This makes it:
 
 ```powershell
 python -m scribelake_voice.train.mix --checkpoint runs/G/model.pt --share 25 --out runs/G25

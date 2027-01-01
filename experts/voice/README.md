@@ -224,6 +224,17 @@ The word times are after removing each method's constant shift, measured on `dev
 - Short clips are padded to 30 s here, for every run. Only D suffers from it: at real length D is better (clean: 4.95), but still worse than B.
 - G got stuck in 2 clips, which is why we added `--loop-guard`. With it, base.en, B, E, F and G have 13.16, 10.47, 10.44, 10.62 and 10.72 for the 7 together: G's lead over `base.en` was larger here than in the final test (2.43 against 1.60).
 
+**By clip length, read in one pass** (`dev-clean`, without `--loop-guard`, WER):
+
+| Run | Steps | 5 s | 15 s | 30 s | 45 s | 60 s | 90 s |
+|---|---|---|---|---|---|---|---|
+| base.en | - | 5.63 | 10.70 | 12.06 | 51.23 | 64.26 | 95.42 |
+| A: fixed 30 s windows | 1000 | 4.88 | 4.59 | 3.62 | 43.46 | 52.19 | 94.86 |
+| B: variable length | 4000 | 3.93 | 4.38 | 3.36 | 9.37 | 22.71 | 122.59 |
+| D: B with rotary positions | 4000 | 5.12 | 5.50 | 4.91 | 9.10 | 12.33 | 31.92 |
+
+`base.en` and A read the 5 and 15 s clips padded to 30 s, as they expect. Without padding they mostly get stuck there. 90 s is longer than any clip in the training.
+
 ### Reading a real, continuous recording (`dev-clean`)
 
 Measured after the final test, so these are development results. The long clips of the final test are glued from separate sentences. A real recording is different: a cut every 30 s often falls inside a sentence, and then G (and F even more) sometimes writes nothing at all for that piece. Silence at the end of the piece makes this rare, so `VoiceExpert` reads at most 29 s at once. It also cuts at the quietest moment, which removes more errors.
@@ -316,17 +327,18 @@ The 25% mix has the lowest score, but its tags fail the rule, probably because t
 
 One model writes the text, G gives the tags (`VoiceExpert.load(writer, helper=G)`). The writer times its own words if it has a CTC head. `base.en` has none, so G times the words for it. We tried two writers: `base.en` itself, and G25, the 25% mix from the section above.
 
-**Real videos.** 8 new captioned videos from Wikimedia Commons were read once. They were chosen by fixed rules for length and captions, before any model had read them. The second row adds the 5 videos from the check above. The 6 videos in the last row were used to choose the mix, so G25's number there is too good. All columns but the first were read with `VoiceExpert`. WER:
+**Real videos.** 8 new captioned videos from Wikimedia Commons were read once for this table. They were chosen by fixed rules for length and captions, before any model had read them. The second row adds the 5 videos from the check above. The 6 videos in the third row were used to choose the mix, so G25's number there is too good. All columns but the first were read with `VoiceExpert`. WER:
 
 | | `base.en`, OpenAI's long method | `base.en` + G | G25 + G | G alone |
 |---|---|---|---|---|
 | 7 new videos, 2256 words | 7.71 | **7.00** | 7.93 | 12.50 |
 | All 12 videos not used to choose the mix, 3894 words | 6.68 | **6.32** | 6.86 | 11.66 |
 | 6 videos used to choose the mix, 1816 words | **15.09** | 17.07 | 15.42 | 23.90 |
+| All 18 videos, 5710 words | **9.35** | 9.74 | 9.58 | 15.55 |
 
 - **We recommend `base.en` + G for real videos.** On the 12 videos it makes 0.54 fewer errors per 100 words than G25 + G (95% range over the videos 0.09 to 1.13).
-- **Its text is about as good as with `base.en` alone, not better.** G does not change the text, only the way of reading differs. On the 12 videos that gives 0.36 fewer errors (0.87 fewer to 0.17 more), on all 18 it gives 0.39 more (0.58 fewer to 1.88 more). Both are within chance. The gain is the tags and the word times, which we could measure only on `dev-clean`.
-- **Careful with loud music.** In the Kennedy film (65 words) `base.en` + G invented whole sentences: 41 errors, `base.en` alone made 17. G marked 25 words there as doubtful, and without them 17 errors are left. In "Free-Speech-Cloud-Film" (240 words) it made 123 errors against 103, and dropping the 22 doubtful words made it worse (132), because some of them are in the captions. The other 16 videos have only 9 doubtful words together. The 7 new videos could not show this problem: we chose only videos without long parts that have no captions.
+- **Its text is about as good as with `base.en` alone, not better.** G does not change the text, only the way of reading differs. On the 12 videos that gives 0.36 fewer errors per 100 words (0.87 fewer to 0.17 more), on all 18 it gives 0.39 more (0.58 fewer to 1.88 more). Both are within chance. The gain is the tags and the word times. Both were measured only on audiobooks, never on real videos.
+- **Careful with music and old recordings.** In the Kennedy film (65 words) `base.en` + G invented whole sentences: 41 errors, `base.en` alone made 17. G marked 25 words there as doubtful, and without them 17 errors are left. In "Free-Speech-Cloud-Film" (240 words) it made 123 errors against 103, mostly because it left out more words (81 against 52). The 22 doubtful words there are song lyrics, which the captions include, so dropping them made it worse (132). The other 16 videos have only 9 doubtful words together. The 7 new videos could not show this problem: we chose only videos whose captions never stop for more than 8 s.
 - **This choice was made after seeing the results.** The comparison planned before was G25 + G against `base.en`: 0.22 more errors on the 7 new videos (0.52 fewer to 1.09 more). That is within the limit of 0.5 set before, but a gap of about 1 is not ruled out. New videos should confirm the choice.
 - One of the 8 videos was left out by a rule set before: every reader made more than 80 errors per 100 words there. Its speech is mostly not in English, and the captions are a translation. Another video had no sound and was replaced by the next on the list before anything was read.
 
@@ -377,7 +389,7 @@ The music rows used a crude built-in synthetic music, not real songs.
 
 ## Plan
 
-Runs A to G are trained and the final test is done (commands in [TRAIN_ON_GPU.md](TRAIN_ON_GPU.md)). **For real videos we recommend two models together: `base.en` for the text, G for the tags and the word times.** No model of ours beats `base.en`'s text on real videos yet. For audiobooks, or when silence matters, use G alone: of our runs only G has both tags and word times, and it writes almost nothing when nobody speaks. B's text is slightly better there, but B writes 39 to 136 words per minute when nobody speaks (on `dev-clean`), so it only fits audio that always contains speech.
+Runs A to G are trained and the final test is done (commands in [TRAIN_ON_GPU.md](TRAIN_ON_GPU.md)). **For real videos we recommend two models together: `base.en` for the text, G for the tags and the word times.** No model of ours beats `base.en`'s text on real videos yet. For audiobooks, or when silence matters, use G alone: of our runs only G has both tags and word times, and it writes almost nothing when nobody speaks. B's text is slightly better on audiobooks, but B writes 39 to 136 words per minute when nobody speaks (on `dev-clean`), so it only fits audio that always contains speech.
 
 Choose any later change on `dev-clean`: `test-clean` has now been used.
 
