@@ -23,6 +23,8 @@ Two opt-in options for real (YouTube-like) videos, both OFF by default:
                     (tracks.py); frames where that person is not seen = no face.
   scene_cuts=True   find shot changes (scenes.py) and never fill gaps or smooth
                     across a cut; `cut_times` lists where new shots start.
+  detector="small_faces"  find far (small) faces: crop-and-redetect around the
+                    face and a tiled search (face.SmallFaceDetector, docs/FAR_FACES.md).
 
 Unlike the reference (which raises an error), a video with no face at all gives
 an EMPTY track (T = 0) and `segments_without_face` returns one span covering
@@ -37,7 +39,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .face import FULL_RANGE, SHORT_RANGE, FaceDetector
+from .face import DETECTORS, FULL_RANGE, SHORT_RANGE, FaceDetector, make_detector
 from .mouth import CROP_SIZE, MODEL_CROP, crop_mouth, interpolate_landmarks, load_stable_reference, to_model_input
 from .scenes import CutFinder, shots_from_cuts
 from .tracks import main_person_landmarks
@@ -67,6 +69,10 @@ class MouthTrack:
     tracking: str = "reference"  # "reference" or "main" (which face rule was used)
     cut_times: list = field(default_factory=list)  # seconds where a new shot starts ([] if scene_cuts=False)
     track_ids: np.ndarray | None = None  # [T] int, main person's track id per frame, -1 = not seen (track="main" only)
+    detector: str = "reference"  # "reference" (Auto-AVSR MediaPipe rule) or "small_faces"
+    # [T] eye-to-eye distance in source-video pixels (from the filled points; NaN = no face).
+    # A measure of DISTANCE: mouth width is roughly 0.8 x this.  Info only, changes nothing.
+    eye_dist_px: np.ndarray | None = None
 
 
 def _empty_track(n_frames: int, fps: float, raw: list, **extra) -> MouthTrack:
@@ -83,7 +89,8 @@ def _empty_track(n_frames: int, fps: float, raw: list, **extra) -> MouthTrack:
 
 def _detect_pass(path: Path, info: VideoInfo, fps: float, model_selection: int,
                  cache: list | None, cache_bytes: int, all_faces: bool = False,
-                 cut_finder: CutFinder | None = None) -> tuple[list, list | None]:
+                 cut_finder: CutFinder | None = None,
+                 detector: str = "reference") -> tuple[list, list | None]:
     """Decode once and detect faces.  Fills `cache` with frames while it fits the budget.
 
     Per frame we keep the reference's one face ([4, 2] points or None), or, with
@@ -91,7 +98,8 @@ def _detect_pass(path: Path, info: VideoInfo, fps: float, model_selection: int,
     also looks at every frame to find scene cuts.
     """
     detections, used = [], 0
-    with FaceDetector(model_selection) as det:
+    # The reference detector is looked up here by name (tests replace it with a pretend one).
+    with (FaceDetector(model_selection) if detector == "reference" else make_detector(detector)) as det:
         for frame in iter_frames(path, fps, info):
             detections.append(det.detect_all(frame) if all_faces else det(frame))
             if cut_finder is not None:
@@ -111,14 +119,16 @@ def _nothing_found(detections: list, all_faces: bool) -> bool:
 
 def video_to_mouths(path: str | Path, fps: float = MODEL_FPS, keep_crops: bool = False,
                     cache_bytes: int = DEFAULT_CACHE_BYTES, track: str = "reference",
-                    scene_cuts: bool = False) -> MouthTrack:
+                    scene_cuts: bool = False, detector: str = "reference") -> MouthTrack:
     """Turn a video file into model-ready mouth pictures (see module docstring).
 
     track="reference" (default): one face per frame chosen exactly like Auto-AVSR.
     track="main": follow one person (tracks.py); frames without them are "no face".
     scene_cuts=False (default): like the reference.  True: find shot changes
     (scenes.py) and fill gaps / smooth inside each shot only, never across a cut.
-    With both defaults the output is identical to the reference.
+    detector="reference" (default): Auto-AVSR's MediaPipe rule.  "small_faces":
+    our far-face detector (face.SmallFaceDetector); no short-range fallback.
+    With all defaults the output is identical to the reference.
 
     Never raises just because there is no face.  Raises FileNotFoundError /
     RuntimeError if the file is missing or cannot be decoded, ValueError for a
@@ -126,6 +136,8 @@ def video_to_mouths(path: str | Path, fps: float = MODEL_FPS, keep_crops: bool =
     """
     if track not in TRACK_MODES:
         raise ValueError(f"track must be one of {TRACK_MODES}, got {track!r}")
+    if detector not in DETECTORS:
+        raise ValueError(f"detector must be one of {DETECTORS}, got {detector!r}")
     all_faces = track == "main"
     path = Path(path)
     info = probe_video(path)
@@ -133,9 +145,10 @@ def video_to_mouths(path: str | Path, fps: float = MODEL_FPS, keep_crops: bool =
     # Pass 1: find faces (reference rule: full range first, short range if none at all).
     cache: list | None = []
     cut_finder = CutFinder() if scene_cuts else None
-    detections, cache = _detect_pass(path, info, fps, FULL_RANGE, cache, cache_bytes, all_faces, cut_finder)
+    detections, cache = _detect_pass(path, info, fps, FULL_RANGE, cache, cache_bytes, all_faces, cut_finder,
+                                     detector)
     model_selection = FULL_RANGE
-    if detections and _nothing_found(detections, all_faces):
+    if detector == "reference" and detections and _nothing_found(detections, all_faces):
         model_selection = SHORT_RANGE
         if cache is not None:
             with FaceDetector(SHORT_RANGE) as det:
@@ -150,7 +163,7 @@ def video_to_mouths(path: str | Path, fps: float = MODEL_FPS, keep_crops: bool =
         raw, track_ids = main_person_landmarks(detections, shots)
     else:
         raw, track_ids = detections, None
-    extra = dict(tracking=track, cut_times=[c / fps for c in cut_frames], track_ids=track_ids)
+    extra = dict(tracking=track, cut_times=[c / fps for c in cut_frames], track_ids=track_ids, detector=detector)
 
     # Fill gaps inside each shot on its own.  With one shot this is exactly the reference.
     filled_shots = [(a, b, interpolate_landmarks(raw[a:b])) for a, b in shots]
@@ -197,6 +210,7 @@ def video_to_mouths(path: str | Path, fps: float = MODEL_FPS, keep_crops: bool =
         landmarks=landmarks,
         raw_landmarks=raw,
         crops=crops if keep_crops else None,
+        eye_dist_px=np.linalg.norm(landmarks[:, 0] - landmarks[:, 1], axis=1),
         **extra,
     )
 

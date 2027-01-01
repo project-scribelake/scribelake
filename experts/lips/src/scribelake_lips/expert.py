@@ -353,13 +353,14 @@ class LipsExpert:
     @torch.no_grad()
     def read(self, video: Union[str, Path, MouthTrack], method: str = "beam", beam_size: int = 40,
              ctc_weight: float = 0.1, keep_features: bool = True, track: str = "reference",
-             scene_cuts: bool = False) -> LipsReading:
+             scene_cuts: bool = False, detector: str = "reference") -> LipsReading:
         """A video file (or a MouthTrack from video_to_mouths) -> LipsReading.
 
         method: "beam" (the reference's search; defaults beam 40, CTC weight 0.1 as in
         auto_avsr lightning.py), "greedy" (decoder alone, much faster) or "ctc" (CTC alone).
         track / scene_cuts: passed to video_to_mouths. Defaults = exactly the original recipe.
         For YouTube-style videos (several people, shot changes) use track="main", scene_cuts=True.
+        detector="small_faces": opt-in far-face detector (docs/FAR_FACES.md).
         Raises FileNotFoundError / RuntimeError if the file cannot be read. No face is NOT an error.
         """
         if method not in ("beam", "greedy", "ctc"):
@@ -367,7 +368,7 @@ class LipsExpert:
         if isinstance(video, MouthTrack):
             mouth_track = video
         else:
-            mouth_track = video_to_mouths(video, track=track, scene_cuts=scene_cuts)
+            mouth_track = video_to_mouths(video, track=track, scene_cuts=scene_cuts, detector=detector)
         track = mouth_track
         fps = track.fps
         reading = LipsReading(round(track.duration_s, 3), self.name, method, fps=fps)
@@ -450,12 +451,15 @@ def main(argv=None) -> None:
     r.add_argument("--track", default="reference", choices=["reference", "main"],
                    help="reference = original recipe; main = follow one person (YouTube-style videos)")
     r.add_argument("--scene-cuts", action="store_true", help="never fill face gaps across a shot change")
+    r.add_argument("--detector", default="reference", choices=["reference", "small_faces"],
+                   help="reference = original MediaPipe rule; small_faces = also find far (small) faces")
     a = p.parse_args(argv)
 
     if a.threads:
         torch.set_num_threads(a.threads)
     reading = LipsExpert.load(a.checkpoint).read(a.video, method=a.method, keep_features=bool(a.features),
-                                                 track=a.track, scene_cuts=a.scene_cuts)
+                                                 track=a.track, scene_cuts=a.scene_cuts,
+                                                 detector=a.detector)
     video_id = a.video_id or Path(a.video).stem
     if a.out:
         out = {**reading.to_dict(), "records": [x.to_dict() for x in reading.records(video_id)]}

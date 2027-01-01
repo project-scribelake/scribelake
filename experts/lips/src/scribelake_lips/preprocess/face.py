@@ -131,6 +131,168 @@ class FaceDetector:
         self.close()
 
 
+DETECTORS = ("reference", "small_faces")
+
+
+class SmallFaceDetector:
+    """OUR OPT-IN detector for far (small) faces.  Same call interface as FaceDetector.
+
+    Why: MediaPipe shrinks the WHOLE frame to its small network input (192 x 192
+    for the full-range model), so a far face becomes a few pixels there and is
+    lost; upscaling the whole frame does not help (it is shrunk back), lowering
+    the confidence does not help either (measured, docs/FAR_FACES.md).  What
+    helps is giving the network a CROP in which the face is big.
+
+    Per frame (frames must be passed in video order; one detector per video):
+      1. run the normal full-range model on the whole frame.  If it finds a face
+         that is big enough on the network input (>= `min_net_px` wide), use it
+         (the biggest face, not the reference's last-face pick);
+      2. otherwise crop a square (`margin` x the face size) around the small face
+         just found, or around the face of an earlier frame, enlarge it and
+         detect again (better points, and finds faces the full frame missed);
+      3. if there is still nothing, search the frame in overlapping tiles
+         (at most every `search_every` frames while the face is lost).
+    Points are made like the reference: Python int() of pixel positions.
+    """
+
+    NET_INPUT = 192  # full-range BlazeFace input size
+
+    def __init__(self, min_net_px: float = 24.0, margin: float = 3.0, crop_side: int = 256,
+                 search_every: int = 5, max_lost: int = 25,
+                 min_detection_confidence: float = MIN_DETECTION_CONFIDENCE):
+        self._fd = _mediapipe_face_detection()
+        self._detector = self._fd.FaceDetection(
+            min_detection_confidence=min_detection_confidence, model_selection=FULL_RANGE)
+        self.min_net_px, self.margin, self.crop_side = min_net_px, margin, crop_side
+        self.search_every, self.max_lost = search_every, max_lost
+        self.reset()
+
+    def reset(self) -> None:
+        """Forget the last face (call between videos)."""
+        self._last_box, self._lost, self._since_search = None, 0, 10 ** 9
+
+    # -- raw detection on one picture: list of (points float [4,2], box [x,y,w,h], score)
+    def _raw(self, img: np.ndarray, scale: float = 1.0, offset=(0.0, 0.0)) -> list:
+        res = self._detector.process(np.ascontiguousarray(img))
+        if not res.detections:
+            return []
+        ih, iw = img.shape[0], img.shape[1]
+        ox, oy = offset
+        out = []
+        for det in res.detections:
+            b = det.location_data.relative_bounding_box
+            kps = det.location_data.relative_keypoints
+            pts = np.array([[kps[self._fd.FaceKeyPoint(k).value].x * iw,
+                             kps[self._fd.FaceKeyPoint(k).value].y * ih] for k in range(NUM_KEYPOINTS)])
+            box = np.array([b.xmin * iw, b.ymin * ih, b.width * iw, b.height * ih])
+            out.append((pts / scale + [ox, oy],
+                        np.r_[box[:2] / scale + [ox, oy], box[2:] / scale],
+                        float(det.score[0]) if det.score else 1.0))
+        return out
+
+    def _crop_detect(self, frame: np.ndarray, box: np.ndarray) -> list:
+        import cv2
+
+        h, w = frame.shape[:2]
+        cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
+        side = max(box[2], box[3]) * self.margin
+        x0, y0 = int(max(0, cx - side / 2)), int(max(0, cy - side / 2))
+        x1, y1 = int(min(w, cx + side / 2)), int(min(h, cy + side / 2))
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            return []
+        crop = frame[y0:y1, x0:x1]
+        k = self.crop_side / max(crop.shape[:2])
+        crop = cv2.resize(crop, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
+        return self._raw(crop, k, (x0, y0))
+
+    def _tile_detect(self, frame: np.ndarray) -> list:
+        import cv2
+
+        h, w = frame.shape[:2]
+        side = max(self.NET_INPUT, min(h, w) // 3)
+        if side >= min(h, w):
+            return []
+        stride = side // 2
+        xs = sorted(set(list(range(0, w - side, stride)) + [w - side]))
+        ys = sorted(set(list(range(0, h - side, stride)) + [h - side]))
+        found = []
+        for y0 in ys:
+            for x0 in xs:
+                tile = frame[y0:y0 + side, x0:x0 + side]
+                k = self.crop_side / side
+                tile = cv2.resize(tile, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
+                found += self._raw(tile, k, (x0, y0))
+        return _merge(found)
+
+    def _faces(self, frame: np.ndarray) -> list:
+        """All faces for this frame (list of (pts, box, score)), updating the memory."""
+        net_k = self.NET_INPUT / max(frame.shape[0], frame.shape[1])
+        full = self._raw(frame)
+        big = [f for f in full if f[1][2] * net_k >= self.min_net_px]
+        faces = big
+        if not faces:
+            seed = max(full, key=lambda f: f[1][2] * f[1][3])[1] if full else self._last_box
+            if seed is not None:
+                faces = self._crop_detect(frame, seed)
+            if not faces and self._since_search >= self.search_every:
+                self._since_search = 0
+                faces = self._tile_detect(frame)
+            if not faces:
+                faces = full
+        self._since_search += 1
+        if faces:
+            self._last_box, self._lost = max(faces, key=lambda f: f[1][2] * f[1][3])[1], 0
+        else:
+            self._lost += 1
+            if self._lost > self.max_lost:
+                self._last_box = None
+        return faces
+
+    def __call__(self, frame: np.ndarray) -> np.ndarray | None:
+        """frame: [H, W, 3] uint8 RGB.  Returns [4, 2] int64 (x, y) of the biggest face, or None."""
+        faces = self._faces(frame)
+        if not faces:
+            return None
+        pts = max(faces, key=lambda f: f[1][2] * f[1][3])[0]
+        return np.array([[int(x), int(y)] for x, y in pts])
+
+    def detect_all(self, frame: np.ndarray) -> list:
+        """Like FaceDetector.detect_all (for track="main")."""
+        from .tracks import Face
+
+        return [Face(box=box.astype(np.float64), points=np.array([[int(x), int(y)] for x, y in pts]), score=s)
+                for pts, box, s in self._faces(frame)]
+
+    def close(self) -> None:
+        self._detector.close()
+
+    def __enter__(self) -> "SmallFaceDetector":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+def _merge(faces: list, iou_min: float = 0.3) -> list:
+    """Drop duplicates from overlapping tiles: keep the higher score when boxes overlap."""
+    from .tracks import iou
+
+    kept = []
+    for f in sorted(faces, key=lambda f: -f[2]):
+        if all(iou(f[1], k[1]) < iou_min for k in kept):
+            kept.append(f)
+    return kept
+
+
+def make_detector(detector: str = "reference", model_selection: int = FULL_RANGE):
+    """'reference' -> FaceDetector(model_selection) (Auto-AVSR exactly); 'small_faces' -> SmallFaceDetector."""
+    if detector == "reference":
+        return FaceDetector(model_selection)
+    if detector == "small_faces":
+        return SmallFaceDetector()
+    raise ValueError(f"detector must be one of {DETECTORS}, got {detector!r}")
+
+
 def detect_landmarks(frames: Iterable[np.ndarray], model_selection: int = FULL_RANGE) -> list[np.ndarray | None]:
     """Run one MediaPipe model on every frame; one entry per frame ([4, 2] or None)."""
     with FaceDetector(model_selection) as det:

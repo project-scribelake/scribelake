@@ -21,3 +21,6 @@ data/*
 *.avi
 *.mov
 *.mkv
+
+# training runs (checkpoints, logs): sent by hand, never committed
+runs/
