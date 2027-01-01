@@ -257,3 +257,36 @@ def test_manifest_heldout_lines_are_never_loaded_for_training(tmp_path):
     clips = load_sources([m])
     assert [c.utterance_id.split("/")[-1] for c in clips] == ["u1"]
     assert clips[0].group.endswith("spk1")
+
+
+# ---- data-prep bugs found in review (2027-01-01) ----------------------------------------
+
+def test_manifest_paths_resolve_from_the_manifest_folder(tmp_path, monkeypatch):
+    """build_train_manifest writes paths the loader finds (was data/data/ami/...)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    from build_train_manifest import manifest_row
+    from scribelake_lips.train.data import load_sources
+
+    monkeypatch.chdir(tmp_path)
+    video = tmp_path / "data" / "ami" / "amicorpus" / "ES2002a" / "video" / "ES2002a.Closeup1.avi"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(b"x")
+    out = Path("data/train_manifest.jsonl")
+    row = {"utterance_id": "ami/ES2002a/A/00000", "video_path": "data/ami/amicorpus/ES2002a/video/ES2002a.Closeup1.avi",
+           "start": 1.0, "end": 3.0, "transcript": "hello", "source": "ami", "speaker": "FEE005", "split": "train"}
+    out.write_text(json.dumps(manifest_row(row, out)) + "\n", encoding="utf-8")
+    clips = load_sources([out])
+    assert len(clips) == 1
+    assert Path(clips[0].video_path).resolve() == video.resolve()
+
+
+def test_failed_clip_is_not_marked_done(tmp_path):
+    """A clip that fails is logged to failed.txt and retried later, not marked done."""
+    from scribelake_lips.train.data import SourceClip, build_cache
+
+    bad = SourceClip("x/missing", tmp_path / "nope.mp4", "", group="x")
+    with pytest.raises(RuntimeError, match="every clip failed"):
+        build_cache([bad], tmp_path / "cache", log=lambda *_: None)
+    done = tmp_path / "cache" / "done.txt"
+    assert not done.exists() or "x/missing" not in done.read_text(encoding="utf-8")
+    assert "x/missing" in (tmp_path / "cache" / "failed.txt").read_text(encoding="utf-8")

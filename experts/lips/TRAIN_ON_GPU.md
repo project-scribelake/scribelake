@@ -1,5 +1,7 @@
 # Lips phase 2: training on the GPU laptop (RTX 4050, 4 GB)
 
+Settings are made for 4 GB of GPU memory; they also work on 6 GB. Tell us which you have.
+
 This is a step-by-step guide. Read it once to the end before you start.
 
 ## What we are training, in one paragraph
@@ -39,7 +41,7 @@ our new layers help, or the damaged data alone does the work.
    py -3.12 -m venv .venv
    .venv\Scripts\python -m pip install --upgrade pip
    .venv\Scripts\python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
-   .venv\Scripts\python -m pip install -e ".[dev]"
+   .venv\Scripts\python -m pip install -e ".[dev,reference]"
    ```
    - The `torch` line installs the **CUDA** build. If your NVIDIA driver is old, choose
      another CUDA version on https://pytorch.org/get-started/locally/ (Windows, Pip,
@@ -90,6 +92,12 @@ Then put the largest fitting `batch_size` and `max_chunk_frames` into
 Follow [docs/TRAIN_DATA.md](docs/TRAIN_DATA.md). It covers what to download (Seamless
 Interaction, AMI, GRID), the licences, and the held-out rules. It ends with one manifest
 file, for example `data\train_manifest.jsonl`.
+
+- **Start small:** Seamless 1-2 shards (checked, works) plus ONE AMI meeting as a check
+  (AMI video download is not tested yet). Post the AMI face check, then add 8-16 AMI
+  train meetings. Same order as docs/TRAIN_DATA.md.
+- If the cache step logs `FAILED`, those clips are listed in `data\train_cache\failed.txt`
+  and are NOT marked done: fix the cause and rerun, they are retried.
 
 - Only lines with `"split": "train"` are used. Held-out lines are skipped automatically.
 - Clips with other frame rates (30 or 50 fps) are converted to the model's 25 fps

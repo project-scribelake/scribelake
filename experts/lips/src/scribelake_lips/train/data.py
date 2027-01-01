@@ -165,6 +165,7 @@ def build_cache(clips: list[SourceClip], cache_dir: Path, chunk_seconds: float =
     cache_dir.mkdir(parents=True, exist_ok=True)
     done_path = cache_dir / "done.txt"
     done = set(done_path.read_text(encoding="utf-8").splitlines()) if done_path.exists() else set()
+    failed = 0
     with open(cache_dir / "index.jsonl", "a", encoding="utf-8") as idx, open(done_path, "a", encoding="utf-8") as dn:
         for k, clip in enumerate(clips):
             if clip.utterance_id in done:
@@ -172,14 +173,24 @@ def build_cache(clips: list[SourceClip], cache_dir: Path, chunk_seconds: float =
             try:
                 rows = cache_clip(clip, cache_dir, chunk_seconds, min_face, detector, store)
             except Exception as e:  # noqa: BLE001 - one bad video must not stop a long run
+                # Not marked done: a fixed path or a rerun retries it. Logged to failed.txt.
                 log(f"[{k + 1}/{len(clips)}] {clip.utterance_id}: FAILED {type(e).__name__}: {e}")
-                rows = []
+                with open(cache_dir / "failed.txt", "a", encoding="utf-8") as fl:
+                    fl.write(f"{clip.utterance_id}\t{clip.video_path}\t{type(e).__name__}: {e}\n")
+                failed += 1
+                continue
             for r in rows:
                 idx.write(json.dumps(r) + "\n")
             idx.flush()
             dn.write(clip.utterance_id + "\n")
             dn.flush()
             log(f"[{k + 1}/{len(clips)}] {clip.utterance_id}: {len(rows)} chunks")
+    if failed:
+        log(f"WARNING: {failed} of {len(clips)} clips FAILED (see {cache_dir / 'failed.txt'}); "
+            "they are not marked done, so fixing the cause and rerunning retries them.")
+        if failed == len(clips):
+            raise RuntimeError(f"every clip failed (first causes in {cache_dir / 'failed.txt'}); "
+                               "check the video paths in the manifest")
     return read_index(cache_dir)
 
 

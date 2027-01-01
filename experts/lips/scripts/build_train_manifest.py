@@ -184,11 +184,24 @@ def probe_faces(rows: list[dict], k: int, single: bool) -> list[dict]:
     import numpy as np
     from scribelake_lips.preprocess.face import FaceDetector
 
-    kept, caps = [], {}
+    # Only ONE video open at a time (rows from the same video are consecutive). Keeping every
+    # capture open exhausts file handles / decoder memory on thousands of files and made later
+    # reads fail silently. Unreadable videos are counted and reported, not dropped quietly.
+    kept, cap, cur, unreadable = [], None, None, 0
     with FaceDetector() as det:
         for r in rows:
-            cap = caps.get(r["video_path"]) or cv2.VideoCapture(r["video_path"])
-            caps[r["video_path"]] = cap
+            if r["video_path"] != cur:
+                if cap is not None:
+                    cap.release()
+                cur, cap = r["video_path"], cv2.VideoCapture(r["video_path"])
+                if not cap.isOpened():
+                    print(f"WARNING: cannot open {cur}")
+            if not cap.isOpened():
+                unreadable += 1
+                if not single:
+                    r["eye_px"], r["faces"] = None, 0.0
+                    kept.append(r)
+                continue
             fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
             end = r["end"] if r["end"] is not None else cap.get(cv2.CAP_PROP_FRAME_COUNT) / fps
             eyes, faces = [], []
@@ -207,9 +220,28 @@ def probe_faces(rows: list[dict], k: int, single: bool) -> list[dict]:
             if single and (r["eye_px"] is None or r["faces"] != 1.0):
                 continue
             kept.append(r)
-    for c in caps.values():
-        c.release()
+    if cap is not None:
+        cap.release()
+    if unreadable:
+        print(f"WARNING: {unreadable} utterances are in videos that could not be opened")
     return kept
+
+
+def manifest_row(r: dict, out: Path) -> dict:
+    """Store video_path relative to the manifest's own folder.
+
+    The loader (evaluate.voxmm.load_manifest) joins a relative video_path onto the manifest's
+    folder. Writing the path as given (e.g. data/ami/...) next to data/train_manifest.jsonl
+    made it resolve to data/data/ami/... and every clip failed.
+    """
+    import os
+    video = Path(r["video_path"]).resolve()
+    base = Path(out).resolve().parent
+    try:
+        rel = os.path.relpath(video, base)
+    except ValueError:                      # different Windows drive: keep it absolute
+        rel = str(video)
+    return {**r, "video_path": Path(rel).as_posix()}
 
 
 def main() -> None:
@@ -238,7 +270,7 @@ def main() -> None:
     a.out.parent.mkdir(parents=True, exist_ok=True)
     with open(a.out, "w", encoding="utf-8") as f:
         for r in rows:
-            f.write(json.dumps(r) + "\n")
+            f.write(json.dumps(manifest_row(r, a.out)) + "\n")
     by = {}
     for r in rows:
         key = (r["source"], r["split"])
