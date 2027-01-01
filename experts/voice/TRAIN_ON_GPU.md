@@ -159,6 +159,24 @@ python -m scribelake_voice.transcribe settings --checkpoint runs/G/model.pt --co
 
 Always share `model.pt` and `voice.json` together. A `voice.json` of another model file is refused.
 
+**For real videos** we let `base.en` write the text and G give the tags and word times (README, "Two models together"). `base.en` needs its own folder with a `voice.json`, made once:
+
+```powershell
+mkdir runs/base -Force; copy data/weights/base.en.pt runs/base/model.pt
+python -m scribelake_voice.train.confidence --checkpoint runs/base/model.pt --out runs/base-conf --n-train 200 --allow-silence --train-root data/librispeech/LibriSpeech/train-clean-100 --music-dir data/music-train --noise-dir data/noise-train --val-root data/librispeech/LibriSpeech/dev-clean --val-music-dir data/music-val --val-noise-dir data/noise-val
+# G's shift file also holds base.en
+python -m scribelake_voice.transcribe settings --checkpoint runs/base/model.pt --confidence runs/base-conf/head.pt --shift runs/G-shift.json --name whisper-base.en
+python -m scribelake_voice.transcribe read my_video.mp4 --checkpoint runs/base/model.pt --helper runs/G/model.pt --out my_video.json
+```
+
+As the writer, the averaged model G25 was better than `base.en` on audiobook speech with music or noise. This makes it:
+
+```powershell
+python -m scribelake_voice.train.mix --checkpoint runs/G/model.pt --share 25 --out runs/G25
+```
+
+Then run the first three commands of this section with `runs/G25` instead of `runs/G` (it needs its own shift file), and use it in place of `runs/base`.
+
 ## 6. Send back
 
 - `model.pt` (about 290 MB) and `metrics.json` of every run, and `voice.json` of the one you use

@@ -29,18 +29,18 @@ python -c "import whisper; whisper.load_model('base.en', device='cpu', download_
 python -m pytest -q
 ```
 
-380 tests pass at the moment. Tests that need the weights, the sample clip or an NVIDIA GPU are skipped if those are missing.
+400 tests pass at the moment. Tests that need the weights, the sample clip or an NVIDIA GPU are skipped if those are missing.
 
 One parity test compares with OpenAI's model to 1e-4 and depends on rounding. On an i7-13700H it misses that limit by a little when PyTorch uses all CPU threads, so set `OMP_NUM_THREADS=4` first (PowerShell: `$env:OMP_NUM_THREADS = 4`).
 
 ## Use it
 
-**Read a whole recording** with our trained model, run G. The file is not in git (290 MB): ask the team for `model.pt` and the small `voice.json` that belongs to it, and put both in one folder.
+**Read a whole recording** with two models together: OpenAI's `base.en` writes the text, and our run G times the words and says where there is speech, music or noise. This is what we recommend for real videos, see "Two models together" below. The files are not in git: ask the team for both folders, `G` (290 MB) and `base` (145 MB), and put them in `runs/`. Each holds a `model.pt` and the small `voice.json` that belongs to it. (`runs/base/model.pt` is OpenAI's `base.en.pt` under another name.)
 
 ```python
 from scribelake_voice.transcribe import VoiceExpert
 
-expert = VoiceExpert.load("runs/G/model.pt")   # uses the GPU if there is one
+expert = VoiceExpert.load("runs/base/model.pt", helper="runs/G/model.pt")   # uses the GPU if there is one
 reading = expert.read("my_video.mp4")          # any audio or video, any length
 
 print(reading.text)
@@ -48,22 +48,26 @@ for w in reading.words:
     print(f"{w.text:>12} {w.start:6.2f} {w.end:6.2f}  sure: {w.confidence:.2f}")
 print(reading.tags["music"])                   # [(start, end), ...] in seconds
 print(reading.stuck)                           # where the model got stuck and words are missing
-print(reading.unwritten)                       # where there seems to be speech, but nothing was written (F and G only)
+print(reading.unwritten)                       # where there seems to be speech, but nothing was written
+print(reading.doubtful)                        # words where nobody seems to speak: often invented, sometimes sung
 records = reading.records("my_video")          # one shared record per word
 ```
 
 Or from a terminal:
 
 ```bash
-python -m scribelake_voice.transcribe read my_video.mp4 --checkpoint runs/G/model.pt --out my_video.json
+python -m scribelake_voice.transcribe read my_video.mp4 --checkpoint runs/base/model.pt --helper runs/G/model.pt --out my_video.json
 ```
 
-It reads in pieces of at most 29 s, cut at the quietest moment, may write nothing when nobody speaks, and cuts a text that got stuck. Good to know:
+It reads in pieces of at most 29 s, cut at the quietest moment, and cuts a text that got stuck. Good to know:
 
-- **On real videos G's text is worse than `base.en`'s so far**, above all for modern names ("space eggs" for SpaceX). See "Real videos" below.
-- G writes small letters only, without punctuation or digits ("twenty three"), because its training texts look like that. It also learned their old spelling: "to morrow", "to day", "to night". A search for "tomorrow" has to look for both.
+- **`base.en` writes something even when nobody speaks:** in our test in all 40 clips without speech, G alone in 1 of 40. Most of these words are marked, see `reading.doubtful`. `reading.unwritten` hardly ever comes with `base.en`, because it needs a piece without any text. If silence matters most, use G alone.
+- One model alone works too: `VoiceExpert.load("runs/G/model.pt")`. **On real videos G's text is worse than `base.en`'s**, above all for modern names ("space eggs" for SpaceX). See "Real videos" below.
+- Doubtful words stay in the text, because some are probably sung. Drop them only if song lyrics do not matter to you.
+- `base.en` writes digits ("2024"). Words with digits get less exact times.
+- G alone writes small letters only, without punctuation or digits ("twenty three"), because its training texts look like that. It also learned their old spelling: "to morrow", "to day", "to night". A search for "tomorrow" has to look for both.
 - With loud music or noise, or people who talk without a pause, there may be no quiet moment. Then a word can be cut in two.
-- `VoiceExpert` also reads OpenAI's `base.en.pt`: with punctuation, but without tags, and with less exact word times.
+- `base.en` alone works as well, but then there are no tags, no `unwritten` and no `doubtful`, and the word times are less exact.
 
 **The parts one by one**, for experiments:
 
@@ -120,6 +124,7 @@ src/scribelake_voice/
   train/
     data.py         LibriSpeech reader, music/noise mixing, variable-length batches
     finetune.py     fine-tuning script
+    mix.py          averages a trained model with the one it started from
     evaluate.py     WER table: baseline vs fine-tuned checkpoints
     evaluate_timing.py  word time errors: attention vs CTC head, against LibriSpeech alignments
     confidence.py   second stage: trains and scores the confidence head, counts words invented without speech
@@ -304,8 +309,51 @@ The 25% mix has the lowest score, but its tags fail the rule, probably because t
 | Noise F1 | 0.783 | 0.712 | **0.751** | 0.813 |
 | Word starts within 50 ms | 93.2% | 94.2% | **93.1%** | 92.8% |
 
-- **It did not pass.** Music and noise are clearly too low, word starts by 0.1 points. Each head is one small layer that can only use what the encoder already gives it. That may be the limit here, but we did not test it. The videos chosen for a last check were not read.
+- **It did not pass.** Music and noise are clearly too low, word starts by 0.1 points. Each head is one small layer that can only use what the encoder already gives it. That may be the limit here, but we did not test it. The videos chosen for a last check were not read at that time.
 - **Many of the 241 words "without speech" are probably sung.** 153 of them are in 4 clips from 4 different songs. All 4 songs are marked as having singing, and the words read like lyrics (not checked against the songs). G's speech tag still says that nobody speaks at 68 of these 153, and at all 88 words in the other 36 clips. In 140 clips with speech it would wrongly drop 2 of 2362 right words. The new heads' own speech tag catches 114 of the 241 words and drops none of the 2362.
+
+### Two models together
+
+One model writes the text, G gives the tags (`VoiceExpert.load(writer, helper=G)`). The writer times its own words if it has a CTC head. `base.en` has none, so G times the words for it. We tried two writers: `base.en` itself, and G25, the 25% mix from the section above.
+
+**Real videos.** 8 new captioned videos from Wikimedia Commons were read once. They were chosen by fixed rules for length and captions, before any model had read them. The second row adds the 5 videos from the check above. The 6 videos in the last row were used to choose the mix, so G25's number there is too good. All columns but the first were read with `VoiceExpert`. WER:
+
+| | `base.en`, OpenAI's long method | `base.en` + G | G25 + G | G alone |
+|---|---|---|---|---|
+| 7 new videos, 2256 words | 7.71 | **7.00** | 7.93 | 12.50 |
+| All 12 videos not used to choose the mix, 3894 words | 6.68 | **6.32** | 6.86 | 11.66 |
+| 6 videos used to choose the mix, 1816 words | **15.09** | 17.07 | 15.42 | 23.90 |
+
+- **We recommend `base.en` + G for real videos.** On the 12 videos it makes 0.54 fewer errors per 100 words than G25 + G (95% range over the videos 0.09 to 1.13).
+- **Its text is about as good as with `base.en` alone, not better.** G does not change the text, only the way of reading differs. On the 12 videos that gives 0.36 fewer errors (0.87 fewer to 0.17 more), on all 18 it gives 0.39 more (0.58 fewer to 1.88 more). Both are within chance. The gain is the tags and the word times, which we could measure only on `dev-clean`.
+- **Careful with loud music.** In the Kennedy film (65 words) `base.en` + G invented whole sentences: 41 errors, `base.en` alone made 17. G marked 25 words there as doubtful, and without them 17 errors are left. In "Free-Speech-Cloud-Film" (240 words) it made 123 errors against 103, and dropping the 22 doubtful words made it worse (132), because some of them are in the captions. The other 16 videos have only 9 doubtful words together. The 7 new videos could not show this problem: we chose only videos without long parts that have no captions.
+- **This choice was made after seeing the results.** The comparison planned before was G25 + G against `base.en`: 0.22 more errors on the 7 new videos (0.52 fewer to 1.09 more). That is within the limit of 0.5 set before, but a gap of about 1 is not ruled out. New videos should confirm the choice.
+- One of the 8 videos was left out by a rule set before: every reader made more than 80 errors per 100 words there. Its speech is mostly not in English, and the captions are a translation. Another video had no sound and was replaced by the next on the list before anything was read.
+
+<details><summary>The videos, by their names on Wikimedia Commons</summary>
+
+- **Used to choose the mix (6):** the two NASA videos with speech from "Real videos" above, "Raising Awareness for Wikipedia- Lesson from Nigeria", "Airplane Turbulence explained by simpleshow foundation", "Astronaut Moments- Christina Koch" and "Free-Speech-Cloud-Film".
+- **First check (5):** "What is The Black Ducks", "Open Data - explained in a nutshell", "Prisoners of war - The Laws of War - ICRC", "Making Laws (UK)" and "AI - Augmenting Human Perception".
+- **New (7):** "DAReS - How to create an account for Wikibooks", "Basic Income, a new human right", "B-36 bomber", "WP25 Anthem video - alternate cut", "Be Best", "GibraltarpediA introduction video" and "BOT Candidate - Ravan J Al-Taie". Left out: "PBBM Message on Death Threats".
+
+</details>
+
+**`dev-clean`** (audiobooks, partly with music or noise mixed in):
+
+| | `base.en` + G | G25 + G | G alone |
+|---|---|---|---|
+| 7 short conditions together (WER of the writer alone) | 13.16 | 11.97 | 10.72 |
+| Speech / music / noise F1 | 0.975 / 0.874 / 0.813 | the same | the same |
+| Word starts within 50 ms | 92.8% | 94.2% | 92.8% |
+| Words written in 40 clips without speech, lyrics included | 360 | 241 | 39 |
+| of these marked as doubtful | 275 | 154 | 14 |
+| Right words marked as doubtful, in 140 clips with speech | 2 of 2336 | 2 of 2362 | 2 of 2428 |
+
+- **Of the two writers, G25 is better on audiobook speech with music or noise** (G alone is better still). On real videos only the 6 used to choose the mix show such a gain (15.42 against 17.07), because of the two films named above. The 12 others do not.
+- **Doubtful words** are marked, not deleted. In songs the mark also hits words that are probably sung.
+- **Word confidence** of `base.en` + G: AUROC 0.902, ECE 0.021 (G alone: 0.957 and 0.014).
+- G25 + G had marks to pass on `dev-clean`, written down first. A first version took the word times from G and missed one of them (92.8%, needed 93.2%). We then let G25 time its own words, which was already known to give 94.2%. The marks did not change. `base.en` + G was not part of that plan. With 92.8% it would miss the same mark.
+- **Cost** of `base.en` + G against G alone: 1.0 GB of GPU memory instead of 0.7 GB, and 16.7 s instead of 14.8 s to read 10 minutes of speech (RTX 4050 Laptop).
 
 ### Before training
 
@@ -329,14 +377,13 @@ The music rows used a crude built-in synthetic music, not real songs.
 
 ## Plan
 
-Runs A to G are trained and the final test is done (commands in [TRAIN_ON_GPU.md](TRAIN_ON_GPU.md)). **G is the best of our runs, but not yet a replacement for `base.en` on real videos.** Use it through `VoiceExpert` when tags, exact word times or silence matter. B's text is slightly better, but B writes 39 to 136 words per minute when nobody speaks (on `dev-clean`), so it only fits audio that always contains speech.
+Runs A to G are trained and the final test is done (commands in [TRAIN_ON_GPU.md](TRAIN_ON_GPU.md)). **For real videos we recommend two models together: `base.en` for the text, G for the tags and the word times.** No model of ours beats `base.en`'s text on real videos yet. For audiobooks, or when silence matters, use G alone: of our runs only G has both tags and word times, and it writes almost nothing when nobody speaks. B's text is slightly better there, but B writes 39 to 136 words per minute when nobody speaks (on `dev-clean`), so it only fits audio that always contains speech.
 
 Choose any later change on `dev-clean`: `test-clean` has now been used.
 
 ## Still open
 
 - Better text on real videos: train again with modern speech added. And a larger test with real videos.
-- Use two models together: text from the 25% mix, tags and word times from G. It needs no training but about twice the memory, and it is not built or measured yet.
 - A passage written twice in a row, and quiet noise behind speech.
 - Issue #2 evaluation: WER and timestamp error on about 70 LibriSpeech clips. Timestamp error needs reference word times, which LibriSpeech does not include.
 - Save the encoder's internal features with timestamps, for the core.
