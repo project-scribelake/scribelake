@@ -23,7 +23,7 @@ Use the checkpoint `runs/ft2/best.pt` (second version, 2026-12-28).
 | Music F1 in talk shows | **71.4** | 82.2 |
 
 So treat a piece of music that it reports as "please check", not as proof. In 341 of the 410 recordings
-without any music it reported some. All numbers: [the report](results/openbmat/evaluation_report.md).
+without any music it reported some. All numbers: [the report](results/openbmat/README.md).
 
 **Speech: trust it, except in songs with singing.** There it is wrong about half of the time:
 

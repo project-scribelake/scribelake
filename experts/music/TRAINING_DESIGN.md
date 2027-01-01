@@ -263,7 +263,7 @@ hold.** On our test clips, F1 rose by 5 points and false alarms on speech were 0
 alarms are twice those of the original. Our validation clips did not show this, so they do not stand for real TV.
 
 `scripts/evaluate_openbmat.py` tests the whole inference pipeline on the same recordings and gives the
-details: [the report](results/openbmat/evaluation_report.md). Its F1 is 87.6 and its false alarms 15.2%. The two
+details: [the report](results/openbmat/README.md). Its F1 is 87.6 and its false alarms 15.2%. The two
 differ because the pipeline ignores changes under 0.5 s and does not use the GPU's faster rounding.
 
 ## 10. A validation set that sounds more like TV (2026-12-31)

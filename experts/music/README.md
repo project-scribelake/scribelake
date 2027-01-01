@@ -69,7 +69,7 @@ free replacement**.
 (How we take in the stream is decided later.)
 
 Block 1 already runs on any audio or video file: see [INFERENCE.md](INFERENCE.md). Tested on real TV audio:
-[results/openbmat](results/openbmat/evaluation_report.md). Blocks 3 to 5 are not built yet.
+[results/openbmat](results/openbmat/README.md). Blocks 3 to 5 are not built yet.
 
 ## The blocks, simply
 
