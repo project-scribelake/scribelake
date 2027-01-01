@@ -67,14 +67,15 @@ cd experts/voice
 python -m venv .venv
 # Windows: .venv\Scripts\activate        Linux/Mac: source .venv/bin/activate
 pip install -e .
-python -m scribelake_voice.transcribe read my_video.mp4 --checkpoint runs/G/model.pt --out my_video.json
+python -m scribelake_voice.transcribe read my_video.mp4 --checkpoint runs/base/model.pt --helper runs/G/model.pt --out my_video.json
 ```
 
-The trained model (290 MB) is not in git. Ask the team for `model.pt` and `voice.json`, and put both in `experts/voice/runs/G`.
+Two models work together. OpenAI's Whisper `base.en` writes the text. Our own trained model, run G, times the words and says where there is speech, music or noise. The model files are not in git: ask the team for the folders `G` (290 MB) and `base` (145 MB), and put both in `experts/voice/runs`.
 
-- **On audiobook speech**, over 7 short tests, most of them with music or noise, it makes 13% fewer word errors than OpenAI's Whisper `base.en`. On clean speech it is about the same.
-- **On real videos it is worse so far.** In a first small test with NASA videos it made 8.2 errors per 100 words in interviews, against 3.7 for `base.en`, and it gets modern names wrong ("space eggs" for SpaceX). It was trained only on old audiobooks.
-- **When nobody speaks** it writes almost nothing, where `base.en` invents words.
+- **The text on real videos** is about as good as with `base.en` alone: 9.7 against 9.4 errors per 100 words on 18 captioned videos, which is within chance.
+- **What our model adds** are the speech, music and noise tags and more exact word times. On clean audiobook speech, 93% of its word starts are within 50 ms, against 43% with Whisper's own method. On real videos this has not been measured yet.
+- **When nobody speaks** `base.en` can invent words, for example over music. Most of them are marked as doubtful, but the mark also hits song lyrics, so the words stay in the text.
+- **Our model alone** (`--checkpoint runs/G/model.pt`, no `--helper`) makes 13% fewer word errors than `base.en` on audiobook speech, over 7 short tests, most of them with music or noise. It also writes almost nothing when nobody speaks. But on the real videos it makes 15.6 errors per 100 words and gets modern names wrong ("space eggs" for SpaceX), probably because it was trained only on old audiobooks.
 
 All results and limits are in the [voice expert's README](experts/voice/README.md).
 
