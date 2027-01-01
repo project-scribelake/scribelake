@@ -1,6 +1,8 @@
 """Reading a whole recording. Mostly a tiny random model whose written tokens we choose ourselves."""
 
+import gc
 import json
+import weakref
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -29,8 +31,8 @@ TINY = ModelDimensions(n_mels=80, n_audio_ctx=1500, n_audio_state=32, n_audio_he
 SECOND = 16000
 
 
-def tiny(ctc=True, tags=True):
-    torch.manual_seed(0)
+def tiny(ctc=True, tags=True, seed=0):
+    torch.manual_seed(seed)
     model = Whisper(TINY, ArchOptions(ctc_head=ctc, tag_head=tags)).eval()
     torch.nn.init.normal_(model.decoder.positional_embedding, std=0.5)
     return model
@@ -317,17 +319,148 @@ def test_records_and_json(monkeypatch):
         ("video7", "voice", "word", w, "tiny") for w in ("hello", "there")]
     assert [r.confidence for r in records] == [w.confidence for w in reading.words]
     saved = json.loads(json.dumps(reading.to_dict()))
-    assert saved["text"] == "hello there" and set(saved["words"][0]) == {"text", "start", "end", "confidence"}
+    assert saved["text"] == "hello there"
+    assert set(saved["words"][0]) == {"text", "start", "end", "confidence", "speech"}
 
 
 def test_the_terminal_says_where_text_is_missing(monkeypatch, capsys):
     class Fake:
         read = staticmethod(lambda recording, batch_size: Reading(90.0, "tiny", stuck=[(0.0, 28.0)], unwritten=[(56.0, 84.0)]))
 
-    monkeypatch.setattr(VoiceExpert, "load", lambda checkpoint, device: Fake())
+    monkeypatch.setattr(VoiceExpert, "load", lambda checkpoint, device, helper: Fake())
     main(["read", "clip.mp4", "--checkpoint", "model.pt"])
     printed = capsys.readouterr().out
     assert "words are missing between 0 and 28 s" in printed and "nothing was written between 56 and 84 s" in printed
+
+
+# -- words where nobody speaks, and two models together ----------------------
+def speech_until(seconds):
+    """A speech tag that is on for the first seconds of every piece."""
+    def tags(model, features):
+        on = torch.zeros(1, features.shape[1], 3)
+        on[:, : round(seconds * 50), 0] = 1.0
+        return on
+    return tags
+
+
+def test_words_without_speech_are_marked_and_stay_in_the_text(monkeypatch):
+    monkeypatch.setattr(transcribe, "tag_probabilities", speech_until(2))
+    times = [WordTiming("a", [1], 0.0, 0.5, 1), WordTiming("b", [], 1.9, 2.1, 1), WordTiming("c", [], 1.98, 2.3, 1),
+             WordTiming("d", [], 3.0, 3.0, 1)]
+    monkeypatch.setattr(transcribe, "align_words", lambda x, text: times)
+    # The correction moves the first word of the second piece to 0.1 s before that piece.
+    reading = expert(["", " a b c d"], monkeypatch, Settings(ctc_start=0.1)).read(with_pauses(40, 25))
+    assert reading.text == "a b c d" and [w.text for w in reading.doubtful] == ["c", "d"]
+    assert [w.speech for w in reading.words] == pytest.approx([1.0, 10 / 15, 6 / 21, 0.0], abs=1e-3)
+    unknown = expert([" hello"], monkeypatch, ctc=False, tags=False).read(noise(2))
+    assert unknown.words[0].speech is None and unknown.doubtful == []
+
+
+@pytest.mark.parametrize("writer_length, helper_length", [(True, True), (False, True), (True, False)])
+@pytest.mark.parametrize("own_heads", [True, False])
+def test_one_model_writes_and_the_other_gives_the_tags(own_heads, writer_length, helper_length, monkeypatch):
+    """Each part must be exactly what the model it comes from gives when it reads alone."""
+    texts, audio = [" hello there", " good bye"], with_pauses(40, 25)
+    mine = Settings(confidence_scale=0.5, confidence_shift=0.3, ctc_start=0.01, ctc_end=0.02)
+    its = Settings(confidence_scale=7.0, confidence_shift=7.0, ctc_start=0.03, ctc_end=-0.04)
+    writer, helper = tiny(own_heads, own_heads), tiny(seed=1)
+    tok = get_tokenizer()
+
+    def read(*a, **k):
+        writes(texts, monkeypatch)
+        return VoiceExpert(*a, **k).read(audio)
+
+    alone = read(writer, tok, mine, writer_length)
+    listener = read(helper, tok, its, helper_length)
+    both = read(writer, tok, mine, writer_length, helper=VoiceExpert(helper, tok, its, helper_length))
+    assert both.text == alone.text == "hello there good bye"
+    assert [w.confidence for w in both.words] == [w.confidence for w in alone.words]
+    assert [w.confidence for w in both.words] != [w.confidence for w in listener.words]
+    timer, other = (alone, listener) if own_heads else (listener, alone)  # the writer times its words if it can
+    assert [(w.start, w.end) for w in both.words] == [(w.start, w.end) for w in timer.words]
+    assert [(w.start, w.end) for w in both.words] != [(w.start, w.end) for w in other.words]
+    assert np.array_equal(both.tag_frames, listener.tag_frames) and both.tags == listener.tags
+    assert writer.encoder.variable_length is helper.encoder.variable_length is False  # both as they were
+
+
+def test_with_a_helper_attention_times_still_come_from_the_writer(monkeypatch):
+    audio, texts = noise(0.4), [" " + "hello there you " * 2]  # more letters than frames
+    mine, its = Settings(dtw_start=-0.02), Settings(dtw_start=5.0, ctc_start=5.0)
+    alone = expert(texts, monkeypatch, mine, ctc=False, tags=False).read(audio)
+    writes(texts, monkeypatch)
+    helper = VoiceExpert(tiny(seed=1), get_tokenizer(), its, True)
+    both = VoiceExpert(tiny(ctc=False, tags=False), get_tokenizer(), mine, True, helper=helper).read(audio)
+    assert [(w.start, w.end) for w in both.words] == [(w.start, w.end) for w in alone.words]
+
+
+def test_a_helper_needs_the_tag_layer():
+    with pytest.raises(ValueError, match="needs a tag head"):
+        VoiceExpert(tiny(), get_tokenizer(), helper=VoiceExpert(tiny(tags=False), get_tokenizer()))
+
+
+def test_the_helper_hears_speech_that_the_writer_left_out(monkeypatch):
+    """Both models have a tag head. Only the helper's counts."""
+    writer, helper = tiny(), tiny(seed=1)
+    for model, speech in ((writer, -9.0), (helper, 9.0)):
+        torch.nn.init.zeros_(model.tag_head.weight)
+        model.tag_head.bias.data = torch.tensor([speech, -9.0, -9.0])
+    writes([""], monkeypatch)
+    e = VoiceExpert(writer, get_tokenizer(), real_length=True, helper=VoiceExpert(helper, get_tokenizer()))
+    reading = e.read(noise(3))
+    assert reading.unwritten == [(0.0, 3.0)] and reading.tags["speech"] == [(0.0, 3.0)]
+
+
+def test_words_with_digits_get_attention_times(monkeypatch):
+    """The CTC head knows only letters: "1969." would get all the time up to the end of the piece."""
+    audio, settings = noise(20), Settings(ctc_start=5.0, ctc_end=5.0, dtw_start=-0.1)
+    text = [" it was in 1969."]
+    same_model = expert(text, monkeypatch, Settings(dtw_start=-0.1))
+    same_model.model.ctc_head = None
+    attention = same_model.read(audio).words
+    words = expert(text, monkeypatch, settings).read(audio).words
+    assert (words[3].start, words[3].end) == (attention[3].start, attention[3].end)
+    assert [(w.start, w.end) for w in words[:3]] != [(w.start, w.end) for w in attention[:3]]
+
+
+def test_an_expert_leaves_the_memory_at_once():
+    """Models are large: nothing may keep one until Python cleans up by itself."""
+    e = VoiceExpert(tiny(), get_tokenizer())
+    gone = weakref.ref(e.model)
+    gc.disable()
+    try:
+        del e
+        assert gone() is None
+    finally:
+        gc.enable()
+
+
+def test_load_takes_each_model_with_its_own_numbers(tmp_path, monkeypatch):
+    models = {"writer": tiny(ctc=False, tags=False), "helper": tiny(seed=1)}
+    paths = {}
+    for i, name in enumerate(models):
+        paths[name] = tmp_path / name / "model.pt"
+        paths[name].parent.mkdir()
+        torch.save({"meta": {"length_mode": "variable"}, "name": name}, paths[name])
+        numbers = Settings(fingerprint(paths[name]), name, ctc_start=float(i))
+        (paths[name].parent / "voice.json").write_text(json.dumps(asdict(numbers)))
+    monkeypatch.setattr(transcribe, "load_whisper", lambda path, device: models[Path(path).parent.name])
+    e = VoiceExpert.load(paths["writer"], device="cpu", helper=paths["helper"])
+    assert e.model is models["writer"] and e.helper.model is models["helper"] and e.name == "writer + helper"
+    assert (e.settings.ctc_start, e.helper.settings.ctc_start) == (0.0, 1.0)
+    assert VoiceExpert.load(paths["writer"], device="cpu", name="mine", helper=paths["helper"]).name == "mine"
+    alone = VoiceExpert.load(paths["writer"], device="cpu")
+    assert alone.helper is None and alone.name == "writer"
+
+
+def test_the_terminal_passes_the_helper_on_and_counts_doubtful_words(monkeypatch, capsys):
+    seen, words = [], [transcribe.Word("la", 0.0, 0.5, 0.9, 0.1), transcribe.Word("yes", 1.0, 1.5, 0.9, 0.8)]
+
+    class Fake:
+        read = staticmethod(lambda recording, batch_size: Reading(2.0, "tiny", words))
+
+    monkeypatch.setattr(VoiceExpert, "load", lambda checkpoint, device, helper: (seen.append((checkpoint, helper)), Fake())[1])
+    main(["read", "clip.mp4", "--checkpoint", "a.pt", "--helper", "b.pt"])
+    assert seen == [("a.pt", "b.pt")] and "1 of 2 words are doubtful" in capsys.readouterr().out
 
 
 def test_empty_and_very_short_audio(monkeypatch):

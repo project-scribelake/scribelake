@@ -5,13 +5,18 @@
     expert = VoiceExpert.load("runs/G/model.pt")
     reading = expert.read("my_video.mp4")       # any length
     reading.text
-    reading.words[0]                            # Word(text, start, end, confidence)
+    reading.words[0]                            # Word(text, start, end, confidence, speech)
     reading.tags["music"]                       # [(start, end), ...] in seconds
     reading.records("my_video")                 # the shared output format
 
 or, from a terminal:
 
     python -m scribelake_voice.transcribe read my_video.mp4 --checkpoint runs/G/model.pt --out my_video.json
+
+Two models can work together: one writes the text, the other gives the tags. The words are
+timed by the writer, or by the helper if only that one has a CTC head.
+
+    VoiceExpert.load("runs/base/model.pt", helper="runs/G/model.pt")
 
 How it reads, the way that did best in our tests (README.md):
   1. The recording is cut into pieces of 19 to 29 s, at the quietest moment. One long pass was
@@ -24,6 +29,8 @@ How it reads, the way that did best in our tests (README.md):
      because the rest of that piece is then missing.
   4. Words are timed with the CTC head, or with Whisper's attention if there is none.
   5. Confidence is Whisper's own word probability, corrected with two numbers.
+  6. A word is `doubtful` if the speech tag says that nobody speaks there. It stays in the text,
+     because the tag also misses some singing.
 
 The two numbers of step 5, and how early or late the word times are on average, were
 measured on dev-clean for one exact model file. They are kept beside it in voice.json
@@ -34,6 +41,8 @@ Limits: with loud music or noise there may be no quiet moment, and a word can be
 A piece of which only a part was written down is not reported.
 Neighbouring words can overlap by a few hundredths of a second, because starts and ends are
 corrected separately.
+Words with digits are always timed with Whisper's attention, because the CTC head knows only letters.
+They can overlap their neighbours by more than that.
 Models trained on LibriSpeech write small letters only, without punctuation or digits, and
 with the old spelling of its books ("to morrow").
 """
@@ -55,7 +64,7 @@ import torch
 from .audio import SAMPLE_RATE, load_audio
 from .model.ctc import align_words, char_log_probs
 from .model.decode import cut_if_stuck, greedy_decode_batch
-from .model.heads import TAGS, is_loop, log_odds, tag_probabilities
+from .model.heads import TAGS, is_loop, log_odds, mean_tags, tag_probabilities
 from .model.mel import HOP_LENGTH, N_SAMPLES, log_mel_spectrogram, pad_or_trim
 from .model.timing import SECONDS_PER_FRAME, WordTiming, word_timestamps
 from .model.tokenizer import get_tokenizer
@@ -83,6 +92,7 @@ class Word:
     start: float  # seconds from the start of the recording
     end: float
     confidence: float  # how likely the word is right, 0 to 1
+    speech: Optional[float] = None  # average speech tag during the word, 0 to 1 (None: no tag head)
 
 
 @dataclass
@@ -100,6 +110,11 @@ class Reading:
     @property
     def text(self) -> str:
         return " ".join(w.text for w in self.words)
+
+    @property
+    def doubtful(self) -> List[Word]:
+        """Words where the speech tag says that nobody speaks: often invented, sometimes sung."""
+        return [w for w in self.words if w.speech is not None and w.speech < 0.5]
 
     def records(self, video_id: str) -> List[Record]:
         """One checked record per word, in the shared format."""
@@ -250,23 +265,32 @@ class VoiceExpert:
     """A loaded model that reads whole recordings. Works with OpenAI's base.en and with our checkpoints."""
 
     def __init__(self, model, tokenizer, settings: Settings = Settings(), real_length: bool = False,
-                 name: str = "whisper"):
+                 name: str = "whisper", helper: Optional["VoiceExpert"] = None):
         """real_length: the model was trained on clips of any length, so the last, shorter piece
-        is timed and tagged without added silence (as when we measured that)."""
+        is timed and tagged without added silence (as when we measured that).
+        helper: another expert, whose model gives the tags. It also times the words if this
+        model has no CTC head."""
         self.model, self.tokenizer, self.settings = model, tokenizer, settings
         self.real_length, self.name = real_length, name
+        if helper is not None and helper.model.tag_head is None:
+            raise ValueError("a helper needs a tag head")
+        self.helper = helper
 
     @classmethod
-    def load(cls, checkpoint: Union[str, Path], device: str = "auto", name: Optional[str] = None) -> "VoiceExpert":
-        """name: how the model is called in the records (default: as in voice.json, or the file's name)."""
+    def load(cls, checkpoint: Union[str, Path], device: str = "auto", name: Optional[str] = None,
+             helper: Union[str, Path, None] = None) -> "VoiceExpert":
+        """name: how the model is called in the records (default: as in voice.json, or the file's name).
+        helper: checkpoint of a second model, for the tags (see __init__)."""
         if device == "auto":
             device = "cuda" if torch.cuda.is_available() else "cpu"
+        second = cls.load(helper, device) if helper else None
         settings = load_settings(checkpoint)
         meta = torch.load(checkpoint, map_location="cpu", weights_only=True, mmap=True).get("meta") or {}
         model = load_whisper(checkpoint, device=device)
         model.encoder.use_fast_attention()  # same output, faster
+        own = settings.name or Path(checkpoint).stem
         return cls(model, get_tokenizer(), settings, meta.get("length_mode") == "variable",
-                   name or settings.name or Path(checkpoint).stem)
+                   name or (f"{own} + {second.name}" if second else own), second)
 
     @torch.no_grad()
     def read(self, recording: Union[str, Path, np.ndarray], batch_size: int = 8) -> Reading:
@@ -285,15 +309,18 @@ class VoiceExpert:
         pieces = [(a, audio[a:b]) for a, b in zip(points, points[1:]) if b - a >= SHORTEST_PIECE]
 
         frames = []
-        before = self.model.encoder.variable_length
+        tagger = self.helper or self
+        encoders = (self.model.encoder, tagger.model.encoder)
+        before = [e.variable_length for e in encoders]
         try:
             for k in range(0, len(pieces), batch_size):
                 part = pieces[k : k + batch_size]
                 for (start, piece), tokens in zip(part, self._write([piece for _, piece in part])):
                     self._describe(piece, tokens, start / SAMPLE_RATE, reading, frames)
         finally:
-            self.model.encoder.variable_length = before
-        if self.model.tag_head is not None:
+            for encoder, was in zip(encoders, before):
+                encoder.variable_length = was
+        if tagger.model.tag_head is not None:
             reading.tag_frames = np.concatenate(frames) if frames else np.zeros((0, len(TAGS)), dtype=np.float32)
             reading.tags = {tag: tag_spans(reading.tag_frames[:, i] > 0.5) for i, tag in enumerate(TAGS)}
         return reading
@@ -301,6 +328,11 @@ class VoiceExpert:
     def _mel(self, audio: np.ndarray) -> torch.Tensor:
         device = next(self.model.parameters()).device
         return log_mel_spectrogram(audio, n_mels=self.model.dims.n_mels).to(device)
+
+    def _own_length(self, audio: np.ndarray) -> torch.Tensor:
+        """The spectrogram of one piece at the length this model is used to, with the encoder set to it."""
+        self.model.encoder.variable_length = self.real_length
+        return self._mel(audio if self.real_length else pad_or_trim(audio, N_SAMPLES))
 
     def _write(self, pieces: List[np.ndarray]) -> List[List[int]]:
         """Pieces from cut_points -> the tokens written for each, not yet checked for getting stuck."""
@@ -316,36 +348,42 @@ class VoiceExpert:
         if len(kept) < len(tokens):
             reading.stuck.append(span)
 
-        self.model.encoder.variable_length = self.real_length
-        mel = self._mel(audio if self.real_length else pad_or_trim(audio, N_SAMPLES))
         n_mel = len(audio) // HOP_LENGTH  # without added silence
-        features = self.model.encoder(mel[None])
-        if self.model.tag_head is not None:
-            frames.append(tag_probabilities(self.model, features)[0, : (n_mel + 1) // 2].cpu().numpy())
+        words = whole_words(word_timestamps(self.model, self.tokenizer, self._own_length(audio), kept, n_mel))
 
-        words = whole_words(word_timestamps(self.model, self.tokenizer, mel, kept, n_mel))
+        tagger = self.helper or self
+        timer = self if self.model.ctc_head is not None else tagger
+        features = {e: e.model.encoder(e._own_length(audio)[None]) for e in {tagger, timer}}
+        tagged = tagger.model.tag_head is not None
+        if tagged:
+            frames.append(tag_probabilities(tagger.model, features[tagger])[0, : (n_mel + 1) // 2].cpu().numpy())
         if not words:
-            if self.model.tag_head is not None:
+            if tagged:
                 speech = (frames[-1][:, TAGS.index("speech")] > 0.5).sum() * SECONDS_PER_FRAME
                 if speech > UNWRITTEN_SPEECH:
                     reading.unwritten.append(span)
             return
-        s, times, early = self.settings, words, (0.0, 0.0)
-        if self.model.ctc_head is not None:
+        s, aligned = self.settings, words
+        if timer.model.ctc_head is not None:
             try:
-                times = align_words(char_log_probs(self.model.ctc_head, features)[0, : n_mel // 2],
-                                    " ".join(w.word for w in words))
-                early = (s.ctc_start, s.ctc_end)
+                aligned = align_words(char_log_probs(timer.model.ctc_head, features[timer])[0, : n_mel // 2],
+                                      " ".join(w.word for w in words))
             except ValueError:  # more letters than fit into this piece: keep the attention times
                 pass
-        if times is words:
-            early = (s.dtw_start, s.dtw_end)
         lost = is_loop(" ".join(w.word for w in words))  # still repeats itself, in a way the cut cannot repair
-        for w, t in zip(words, times, strict=True):
+        for w, t in zip(words, aligned, strict=True):
+            early = (timer.settings.ctc_start, timer.settings.ctc_end)
+            if t is w or t.probability == 0:  # 0: a word with digits, which align_words cannot place
+                t, early = w, (s.dtw_start, s.dtw_end)
             start = min(max(offset + t.start - early[0], 0.0), reading.seconds)
             end = min(max(offset + t.end - early[1], start), reading.seconds)
             confidence = 0.0 if lost else s.confidence(w.probability)
-            reading.words.append(Word(w.word, round(start, 3), round(end, 3), round(confidence, 4)))
+            speech = None
+            if tagged:
+                # The correction can move the first word a little in front of its piece.
+                in_piece = mean_tags(torch.from_numpy(frames[-1]), max(start - offset, 0.0), end - offset)
+                speech = round(in_piece[TAGS.index("speech")].item(), 4)
+            reading.words.append(Word(w.word, round(start, 3), round(end, 3), round(confidence, 4), speech))
 
 
 # --------------------------------------------------------------------------
@@ -357,6 +395,7 @@ def main(argv=None) -> None:
     r = todo.add_parser("read", help="write down one recording")
     r.add_argument("recording", help="audio or video file")
     r.add_argument("--checkpoint", required=True)
+    r.add_argument("--helper", default=None, help="second model, for the tags")
     r.add_argument("--out", default=None, help="save everything as JSON")
     r.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
     r.add_argument("--batch-size", type=int, default=8, help="pieces at once (fewer need less memory)")
@@ -370,7 +409,7 @@ def main(argv=None) -> None:
     if a.todo == "settings":
         print(json.dumps(asdict(make_settings(a.checkpoint, a.confidence, a.shift, a.name)), indent=2))
         return
-    reading = VoiceExpert.load(a.checkpoint, a.device).read(a.recording, a.batch_size)
+    reading = VoiceExpert.load(a.checkpoint, a.device, helper=a.helper).read(a.recording, a.batch_size)
     if a.out:  # before printing, so that nothing on the screen can stop it
         out = {**reading.to_dict(), "records": [x.to_dict() for x in reading.records(Path(a.recording).stem)]}
         Path(a.out).parent.mkdir(parents=True, exist_ok=True)
@@ -384,6 +423,8 @@ def main(argv=None) -> None:
         print(f"words are missing between {start:.0f} and {end:.0f} s: the model got stuck there")
     for start, end in reading.unwritten:
         print(f"nothing was written between {start:.0f} and {end:.0f} s, but there seems to be speech")
+    if reading.doubtful:
+        print(f"{len(reading.doubtful)} of {len(reading.words)} words are doubtful: nobody seems to speak there")
     if a.out:
         print(f"wrote {a.out}")
 
